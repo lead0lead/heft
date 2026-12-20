@@ -164,6 +164,40 @@ impl Node {
         node
     }
 
+    /// A file that was not read from disk, for made-up trees. Its disk size
+    /// is its length rounded up to 4 KiB blocks, as on ext4.
+    pub fn synthetic_file(name: impl Into<OsString>, len: u64, mtime: i64) -> Node {
+        Node {
+            name: name.into(),
+            kind: Kind::File,
+            disk: len.div_ceil(4096) * 4096,
+            apparent: len,
+            files: 1,
+            mtime,
+            unreadable: false,
+            mount_point: false,
+            children: Vec::new(),
+        }
+    }
+
+    /// A directory that was not read from disk. Totals and order are
+    /// computed from `children`, as for a scanned directory.
+    pub fn synthetic_dir(name: impl Into<OsString>, mtime: i64, children: Vec<Node>) -> Node {
+        let mut node = Node {
+            name: name.into(),
+            kind: Kind::Dir,
+            disk: 4096,
+            apparent: 0,
+            files: 0,
+            mtime,
+            unreadable: false,
+            mount_point: false,
+            children,
+        };
+        node.finish();
+        node
+    }
+
     fn finish(&mut self) {
         for child in &self.children {
             self.disk += child.disk;

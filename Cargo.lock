@@ -73,6 +73,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "heft-fixture"
+version = "0.1.0"
+dependencies = [
+ "heft-scan",
+ "serde_json",
+]
+
+[[package]]
 name = "heft-scan"
 version = "0.1.0"
 dependencies = [

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/heft-scan"]
+members = ["crates/heft-scan", "crates/heft-fixture"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 repository = "https://github.com/lead0lead/heft"
 
 [workspace.dependencies]
+heft-scan = { path = "crates/heft-scan" }
 rayon = "1.11"
 serde = "1"
 serde_json = "1"
