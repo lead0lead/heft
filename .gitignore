@@ -2,3 +2,4 @@
 node_modules/
 /prototype/dist/
 /scans/
+/prototype/public/fixture.json
