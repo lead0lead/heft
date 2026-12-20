@@ -60,6 +60,110 @@
         left: 16px;
         color: #6b6b75;
       }
+      body.with-list canvas {
+        width: calc(100% - 340px);
+      }
+      body.with-list #stats {
+        right: 356px;
+      }
+      #list {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 340px;
+        box-sizing: border-box;
+        background: #fbfaf7;
+        border-left: 1px solid #dcd7cc;
+        display: flex;
+        flex-direction: column;
+      }
+      #list[hidden] {
+        display: none;
+      }
+      #list header {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 14px 14px 4px;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      #list nav {
+        flex: 1;
+        overflow-wrap: anywhere;
+      }
+      #list nav button,
+      #list .close {
+        font: inherit;
+        border: 0;
+        background: none;
+        padding: 0;
+        cursor: pointer;
+        color: #4a6fa5;
+      }
+      #list .close {
+        color: #6b6b75;
+        font-size: 20px;
+        line-height: 1;
+      }
+      #list .summary {
+        margin: 0;
+        padding: 0 14px 10px;
+        color: #6b6b75;
+        border-bottom: 1px solid #e6e1d7;
+      }
+      #list ul {
+        list-style: none;
+        margin: 0;
+        padding: 4px 0;
+        overflow-y: auto;
+      }
+      #list li {
+        display: grid;
+        grid-template-columns: 10px 1fr auto;
+        grid-template-rows: auto 3px;
+        column-gap: 8px;
+        align-items: center;
+        padding: 5px 14px;
+      }
+      #list li.folder {
+        cursor: pointer;
+      }
+      #list li.folder:hover {
+        background: #efebe3;
+      }
+      #list .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #8c8c8c;
+      }
+      #list .dot.d {
+        background: #4a6fa5;
+      }
+      #list .dot.f {
+        background: #c98b2b;
+      }
+      #list .name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #list .size {
+        color: #6b6b75;
+        font-variant-numeric: tabular-nums;
+      }
+      #list .bar {
+        grid-column: 2 / 4;
+        height: 3px;
+        border-radius: 2px;
+        background: #d8d2c6;
+      }
+      #list li.more {
+        display: block;
+        color: #6b6b75;
+      }
     </style>
   </head>
   <body>
@@ -67,6 +171,7 @@
     <div id="path"></div>
     <div id="stats"></div>
     <div id="tip" hidden></div>
+    <aside id="list" hidden></aside>
     <div id="drop">Click to focus, drag to move. Backspace: up one level. Alt+Left: back. Drop a heft-scan JSON file to load it.</div>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -1,5 +1,6 @@
 import { abs2, compose, scale } from "./geom";
 import { type ScanDocument, type TreeNode, pathTo, placeRoot } from "./layout";
+import { ListPanel } from "./panel";
 import { Renderer, formatBytes } from "./render";
 import {
   CENTERED,
@@ -18,6 +19,19 @@ const pathBar = document.getElementById("path")!;
 const statsBar = document.getElementById("stats")!;
 const tip = document.getElementById("tip")!;
 const renderer = new Renderer(canvas);
+const panel = new ListPanel(document.getElementById("list")!);
+panel.onClose = () => {
+  document.body.classList.remove("with-list");
+  renderer.resize();
+  redraw();
+};
+
+function openList(group: TreeNode) {
+  panel.open(group);
+  document.body.classList.add("with-list");
+  renderer.resize();
+  redraw();
+}
 
 // The frame the view is computed from. It follows the user's selection,
 // but while dragging it moves to whatever is nearest the center.
@@ -51,6 +65,7 @@ function load(doc: ScanDocument) {
   selected = doc.tree;
   view = CENTERED;
   history.length = 0;
+  if (panel.group) panel.close();
   updatePath();
   redraw();
 }
@@ -110,7 +125,7 @@ function frame(now: number) {
   }
   if (spinning) view = { ...view, turn: view.turn + 0.004 };
 
-  const stats = renderer.draw(focus, toMobius(view), selected ?? focus, hovered);
+  const stats = renderer.draw(focus, toMobius(view), selected ?? focus, hovered, panel.group);
 
   // While dragging, whatever is nearest the center becomes the focus, so
   // the view never drifts far from it and precision holds.
@@ -141,7 +156,7 @@ function showTip(node: TreeNode | undefined, x: number, y: number) {
   if (share !== undefined) detail += ` · ${(share * 100).toFixed(share < 0.01 ? 2 : 0)}% of ${node.parent!.n}`;
   lines.push(detail);
   if (node.k === "d" && node.f !== undefined) lines.push(`${node.f.toLocaleString("en")} files`);
-  if (node.k === "g") lines.push("Too small to show one by one");
+  if (node.k === "g") lines.push("Too small to show one by one. Click for a list.");
   if (node.x) lines.push("Another drive, not scanned");
   if (node.u) lines.push("Some contents couldn't be read");
 
@@ -199,7 +214,8 @@ canvas.addEventListener("pointerup", (e) => {
     return;
   }
   const hit = renderer.hitTest(e.offsetX, e.offsetY)?.node;
-  if (hit && hit.k !== "g") goTo(hit);
+  if (hit?.k === "g") openList(hit);
+  else if (hit) goTo(hit);
 });
 
 canvas.addEventListener("pointerleave", () => {
@@ -222,7 +238,8 @@ function back() {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Backspace" && focus?.parent) goTo(focus.parent);
+  if (e.key === "Escape" && panel.group) panel.close();
+  if (e.key === "Backspace" && selected?.parent) goTo(selected.parent);
   if (e.key === "ArrowLeft" && e.altKey) back();
   if (e.key === "r") {
     spinning = !spinning;

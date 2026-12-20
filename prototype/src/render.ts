@@ -82,7 +82,13 @@ export class Renderer {
    * is only the frame everything is computed from; `selected` is the node
    * the user chose, which gets the emphasis.
    */
-  draw(anchor: TreeNode, view: Mobius, selected: TreeNode, hovered?: TreeNode): FrameStats {
+  draw(
+    anchor: TreeNode,
+    view: Mobius,
+    selected: TreeNode,
+    hovered?: TreeNode,
+    marked?: TreeNode,
+  ): FrameStats {
     const start = performance.now();
     const { ctx, cx, cy, R } = this;
     const toScreen = (p: C) => ({ x: cx + p.x * R, y: cy + p.y * R });
@@ -167,7 +173,7 @@ export class Renderer {
       ctx.arc(s.x, s.y, r, 0, 2 * Math.PI);
       ctx.fillStyle = colorOf(n.node);
       ctx.fill();
-      if (n.node === hovered) {
+      if (n.node === hovered || n.node === marked) {
         ctx.lineWidth = 2;
         ctx.strokeStyle = "#1d1d24";
         ctx.stroke();
