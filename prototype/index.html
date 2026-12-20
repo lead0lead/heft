@@ -22,7 +22,7 @@
         position: fixed;
         top: 12px;
         left: 16px;
-        right: 16px;
+        right: 220px;
         font-size: 14px;
       }
       #path button {
@@ -35,10 +35,24 @@
       }
       #stats {
         position: fixed;
-        bottom: 10px;
+        top: 12px;
         right: 16px;
         color: #6b6b75;
         font-variant-numeric: tabular-nums;
+      }
+      #tip {
+        position: fixed;
+        pointer-events: none;
+        background: #1d1d24;
+        color: #f4f2ee;
+        padding: 6px 9px;
+        border-radius: 6px;
+        line-height: 1.45;
+        max-width: 320px;
+        overflow-wrap: anywhere;
+      }
+      #tip strong {
+        font-weight: 600;
       }
       #drop {
         position: fixed;
@@ -52,7 +66,8 @@
     <canvas id="disk"></canvas>
     <div id="path"></div>
     <div id="stats"></div>
-    <div id="drop">Drop a heft-scan JSON file to load it. Backspace: up one level. R: spin (frame-time test).</div>
+    <div id="tip" hidden></div>
+    <div id="drop">Click to focus, drag to move. Backspace: up one level. Alt+Left: back. Drop a heft-scan JSON file to load it.</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

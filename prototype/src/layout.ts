@@ -16,7 +16,8 @@ import { type C, type Mobius, IDENTITY, apply, arg, inverse, polar, radiusAt, tr
 
 export interface ScanNode {
   n: string;
-  k: "d" | "f" | "l" | "o";
+  /** Directory, file, symlink, other; "g" is a group made by the layout. */
+  k: "d" | "f" | "l" | "o" | "g";
   s: number;
   a: number;
   f?: number;
@@ -36,6 +37,12 @@ export interface TreeNode extends ScanNode {
   lo?: number;
   hi?: number;
   childrenPlaced?: boolean;
+  /** Children drawn as nodes of their own, largest first. */
+  shown?: TreeNode[];
+  /** The children too small to draw separately, drawn as one group node. */
+  rest?: TreeNode;
+  /** For a group: the children it stands for. */
+  members?: TreeNode[];
 }
 
 export interface ScanDocument {
@@ -48,6 +55,13 @@ export interface ScanDocument {
 /** Hyperbolic distance from a node to each of its children. */
 export const STEP = 1.1;
 
+/**
+ * Children whose share of the wedge is narrower than this (radians, in the
+ * parent's frame) are grouped, so they don't pile up on one spot. With the
+ * parent in the center that's about 16 px apart on a 1000 px disk.
+ */
+export const MIN_SPAN = 0.05;
+
 const TAU = 2 * Math.PI;
 
 export function placeRoot(root: TreeNode): void {
@@ -59,19 +73,29 @@ export function placeRoot(root: TreeNode): void {
 export function placeChildren(node: TreeNode): void {
   if (node.childrenPlaced) return;
   node.childrenPlaced = true;
+  node.shown = [];
   const children = node.c;
   if (!children || children.length === 0) return;
   const lo = node.lo!;
   const span = node.hi! - lo;
 
   const total = children.reduce((sum, c) => sum + c.s, 0);
+  const shareOf = (c: TreeNode) => (total > 0 ? c.s / total : 1 / children.length);
+  // Children arrive sorted largest first, so the small ones are a tail.
+  let cut = children.findIndex((c) => shareOf(c) * span < MIN_SPAN);
+  if (cut === -1 || children.length - cut < 2) cut = children.length;
+  const placed = children.slice(0, cut);
+  if (cut < children.length) {
+    node.rest = group(children.slice(cut));
+    placed.push(node.rest);
+  }
+
   const r = radiusAt(STEP);
   // A translation by r stretches angles by at most this factor.
   const maxStretch = (1 + r) / (1 - r);
   let start = lo;
-  for (const child of children) {
-    const share = total > 0 ? child.s / total : 1 / children.length;
-    const end = start + span * share;
+  for (const child of placed) {
+    const end = start + span * (child === node.rest ? 1 - (start - lo) / span : shareOf(child));
     const theta = (start + end) / 2;
 
     child.parent = node;
@@ -89,8 +113,23 @@ export function placeChildren(node: TreeNode): void {
     }
     child.lo = a;
     child.hi = a + width;
+    if (child !== node.rest) node.shown.push(child);
     start = end;
   }
+}
+
+function group(members: TreeNode[]): TreeNode {
+  let s = 0;
+  let a = 0;
+  let f = 0;
+  let m = 0;
+  for (const c of members) {
+    s += c.s;
+    a += c.a;
+    f += c.k === "d" ? (c.f ?? 0) : 1;
+    m = Math.max(m, c.m);
+  }
+  return { n: `${members.length.toLocaleString("en")} small items`, k: "g", s, a, f, m, members };
 }
 
 /** Where a node's frame origin lands under a transform. */
