@@ -1,22 +1,22 @@
-// Size-weighted wedge layout of the tree in the hyperbolic plane, after
-// Lamping and Rao's hyperbolic browser (1995).
+// The tree as a map in the hyperbolic plane. Each folder shows its larger
+// children as cells of their own; the rest are collected into a "small
+// items" group that behaves like a folder. Grouping depends only on a node
+// and its children, so the map never changes while you move around.
 //
-// Every node has its own frame, with itself at the origin. In that frame it
-// owns a wedge of directions; its children split the wedge by size and sit
-// at a fixed hyperbolic distance along the middle of their share. A child's
-// wedge in its own frame is its share of the parent's wedge carried over by
-// the translation, so its edges still end at the same ideal points on the
-// circle. Hyperbolic wedges are convex, so subtrees never overlap.
-//
-// Positions are only ever relative to a parent, never global, so precision
-// doesn't run out deep in the tree. Children are laid out the first time
-// they are needed.
+// The map is a sunburst in hyperbolic polar coordinates around the root:
+// a cell's angle is its share of its parent's angle, and its children start
+// where it ends. Unlike a flat sunburst, a cell doesn't end at a fixed
+// radius: it reaches outward until it's at least cellWidth across. Room
+// grows exponentially with radius, so a 1% folder needs only about
+// ln 100 ≈ 4.6 units more than its parent to be as wide, and everything,
+// however small, gets a readable cell somewhere further out.
 
-import { type C, type Mobius, IDENTITY, apply, arg, inverse, polar, radiusAt, translation } from "./geom";
+import type { Polar } from "./hyper";
+import { tuning } from "./tuning";
 
 export interface ScanNode {
   n: string;
-  /** Directory, file, symlink, other; "g" is a group made by the layout. */
+  /** Directory, file, symlink, other; "g" is a group made here. */
   k: "d" | "f" | "l" | "o" | "g";
   s: number;
   a: number;
@@ -29,20 +29,19 @@ export interface ScanNode {
 
 export interface TreeNode extends ScanNode {
   parent?: TreeNode;
-  /** Maps this node's frame into its parent's. */
-  toParent?: Mobius;
-  /** Width of this node's share of its parent's wedge, in the parent's frame. */
-  span?: number;
-  /** Wedge in this node's own frame, lo < hi ≤ lo + 2π. */
-  lo?: number;
-  hi?: number;
-  childrenPlaced?: boolean;
-  /** Children drawn as nodes of their own, largest first. */
-  shown?: TreeNode[];
-  /** The children too small to draw separately, drawn as one group node. */
-  rest?: TreeNode;
-  /** For a group: the children it stands for. */
+  /** What the sunburst shows inside this node, largest first. */
+  kids?: TreeNode[];
+  /** For a group: the items it stands for, largest first. */
   members?: TreeNode[];
+  /** Cached kidRanges. */
+  ranges?: [number, number][];
+  /** The cell: angles θ0..θ1 and radii ρ0..ρ1 around the root. */
+  t0?: number;
+  t1?: number;
+  r0?: number;
+  r1?: number;
+  /** Whether the kids' cells have been worked out. */
+  placed?: boolean;
 }
 
 export interface ScanDocument {
@@ -52,73 +51,48 @@ export interface ScanDocument {
   tree: TreeNode;
 }
 
-/** Hyperbolic distance from a node to each of its children. */
-export const STEP = 1.1;
+export function kidsOf(node: TreeNode): TreeNode[] {
+  if (node.kids) return node.kids;
+  const items = node.k === "g" ? node.members! : (node.c ?? []);
+  const total = items.reduce((sum, c) => sum + c.s, 0);
+  // Items arrive sorted largest first, so the small ones are a tail.
+  // Empty items (a share of 0, or anything in an empty folder) count as small.
+  let cut = items.findIndex((c) => total === 0 || c.s / total < tuning.minShare);
+  if (cut === -1) cut = items.length;
+
+  let kids: TreeNode[];
+  if (items.length - cut < 2) {
+    kids = items.slice();
+  } else if (cut > 0) {
+    const rest = items.slice(cut);
+    kids = [...items.slice(0, cut), group(`${rest.length.toLocaleString("en")} small items`, rest)];
+  } else {
+    kids = chunk(items);
+  }
+  for (const kid of kids) kid.parent = node;
+  node.kids = kids;
+  return kids;
+}
 
 /**
- * Children whose share of the wedge is narrower than this (radians, in the
- * parent's frame) are grouped, so they don't pile up on one spot. With the
- * parent in the center that's about 16 px apart on a 1000 px disk.
+ * When nothing in a group is large enough to show on its own (thousands of
+ * similar cache files, say), splits it by rank into chunks that each are,
+ * so opening it always makes progress.
  */
-export const MIN_SPAN = 0.05;
-
-const TAU = 2 * Math.PI;
-
-export function placeRoot(root: TreeNode): void {
-  root.toParent = IDENTITY;
-  root.lo = -Math.PI / 2;
-  root.hi = root.lo + TAU;
+function chunk(items: TreeNode[]): TreeNode[] {
+  const most = Math.max(2, Math.floor(1 / (2 * tuning.minShare)));
+  if (items.length <= most) return items.slice();
+  const size = Math.ceil(items.length / most);
+  const chunks: TreeNode[] = [];
+  for (let i = 0; i < items.length; i += size) {
+    const part = items.slice(i, i + size);
+    const name = `Items ${(i + 1).toLocaleString("en")}–${(i + part.length).toLocaleString("en")}`;
+    chunks.push(group(name, part));
+  }
+  return chunks;
 }
 
-export function placeChildren(node: TreeNode): void {
-  if (node.childrenPlaced) return;
-  node.childrenPlaced = true;
-  node.shown = [];
-  const children = node.c;
-  if (!children || children.length === 0) return;
-  const lo = node.lo!;
-  const span = node.hi! - lo;
-
-  const total = children.reduce((sum, c) => sum + c.s, 0);
-  const shareOf = (c: TreeNode) => (total > 0 ? c.s / total : 1 / children.length);
-  // Children arrive sorted largest first, so the small ones are a tail.
-  let cut = children.findIndex((c) => shareOf(c) * span < MIN_SPAN);
-  if (cut === -1 || children.length - cut < 2) cut = children.length;
-  const placed = children.slice(0, cut);
-  if (cut < children.length) {
-    node.rest = group(children.slice(cut));
-    placed.push(node.rest);
-  }
-
-  const r = radiusAt(STEP);
-  // A translation by r stretches angles by at most this factor.
-  const maxStretch = (1 + r) / (1 - r);
-  let start = lo;
-  for (const child of placed) {
-    const end = start + span * (child === node.rest ? 1 - (start - lo) / span : shareOf(child));
-    const theta = (start + end) / 2;
-
-    child.parent = node;
-    child.span = end - start;
-    child.toParent = translation(polar(r, theta));
-    const fromParent = inverse(child.toParent);
-    const a = arg(apply(fromParent, polar(1, start)));
-    let width = arg(apply(fromParent, polar(1, end))) - a;
-    width = ((width % TAU) + TAU) % TAU;
-    if (end - start >= TAU - 1e-12) {
-      width = TAU;
-    } else if (width > (end - start) * maxStretch + 1e-9) {
-      // Rounding made a tiny wedge wrap around to almost a full circle.
-      width = 0;
-    }
-    child.lo = a;
-    child.hi = a + width;
-    if (child !== node.rest) node.shown.push(child);
-    start = end;
-  }
-}
-
-function group(members: TreeNode[]): TreeNode {
+function group(name: string, members: TreeNode[]): TreeNode {
   let s = 0;
   let a = 0;
   let f = 0;
@@ -126,17 +100,127 @@ function group(members: TreeNode[]): TreeNode {
   for (const c of members) {
     s += c.s;
     a += c.a;
-    f += c.k === "d" ? (c.f ?? 0) : 1;
+    f += c.k === "d" || c.k === "g" ? (c.f ?? 0) : 1;
     m = Math.max(m, c.m);
   }
-  return { n: `${members.length.toLocaleString("en")} small items`, k: "g", s, a, f, m, members };
+  return { n: name, k: "g", s, a, f, m, members };
 }
 
-/** Where a node's frame origin lands under a transform. */
-export const positionOf = (toView: Mobius): C => apply(toView, { x: 0, y: 0 });
+/** Forgets grouping below `node`, after the grouping threshold changed. */
+export function clearLayout(node: TreeNode): void {
+  if (node.kids) {
+    for (const kid of node.kids) clearLayout(kid);
+    for (const c of node.c ?? []) clearLayout(c);
+  }
+  node.kids = undefined;
+  node.ranges = undefined;
+  node.placed = false;
+}
+
+const TAU = 2 * Math.PI;
+
+export function placeRoot(root: TreeNode): void {
+  root.t0 = -Math.PI / 2;
+  root.t1 = root.t0 + TAU;
+  root.r0 = 0;
+  root.r1 = tuning.rootRadius;
+}
+
+/** Works out the cells of a node's kids, once. */
+export function placeKids(node: TreeNode): void {
+  if (node.placed) return;
+  node.placed = true;
+  const kids = kidsOf(node);
+  const ranges = kidRanges(node);
+  const span = node.t1! - node.t0!;
+  for (let i = 0; i < kids.length; i++) {
+    const kid = kids[i]!;
+    const [a, b] = ranges[i]!;
+    kid.t0 = node.t0! + a * span;
+    kid.t1 = node.t0! + b * span;
+    kid.r0 = node.r1!;
+    const width = kid.t1 - kid.t0;
+    // Out to where an arc of this angle is cellWidth long: θ·sinh(ρ) = w.
+    const wide = width > 0 ? Math.asinh(tuning.cellWidth / width) : 0;
+    kid.r1 = Math.min(kid.r0 + tuning.maxDepth, Math.max(kid.r0 + tuning.minDepth, wide));
+  }
+}
+
+/** The deepest cell whose wedge contains a world point at or beyond its start. */
+export function locate(root: TreeNode, p: Polar): TreeNode {
+  let node = root;
+  const theta = node.t0! + ((((p.theta - node.t0!) % TAU) + TAU) % TAU);
+  for (;;) {
+    placeKids(node);
+    const kids = kidsOf(node);
+    // Kids' angles increase, so binary search for the one containing theta.
+    let lo = 0;
+    let hi = kids.length - 1;
+    let found: TreeNode | undefined;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const k = kids[mid]!;
+      if (theta < k.t0!) hi = mid - 1;
+      else if (theta >= k.t1!) lo = mid + 1;
+      else {
+        found = k;
+        break;
+      }
+    }
+    if (!found || p.rho < found.r0!) return node;
+    node = found;
+  }
+}
+
+/** Where the camera goes to look at a cell: near its outer end, where it's widest. */
+export function anchorOf(node: TreeNode): Polar {
+  if (!node.parent) return { rho: 0, theta: 0 };
+  const depth = node.r1! - node.r0!;
+  return { rho: node.r1! - Math.min(0.7, depth / 2), theta: (node.t0! + node.t1!) / 2 };
+}
 
 export function pathTo(node: TreeNode): TreeNode[] {
   const path: TreeNode[] = [];
   for (let n: TreeNode | undefined = node; n; n = n.parent) path.push(n);
   return path.reverse();
+}
+
+export function isAncestor(a: TreeNode, b: TreeNode): boolean {
+  for (let n: TreeNode | undefined = b; n; n = n.parent) if (n === a) return true;
+  return false;
+}
+
+/** Each kid's share of the circle, as [start, end) fractions of its parent. */
+export function kidRanges(node: TreeNode): [number, number][] {
+  if (node.ranges) return node.ranges;
+  const kids = kidsOf(node);
+  const total = kids.reduce((sum, k) => sum + k.s, 0);
+  const ranges: [number, number][] = [];
+  let start = 0;
+  for (const kid of kids) {
+    const end = total > 0 ? start + kid.s / total : start + 1 / kids.length;
+    ranges.push([start, end]);
+    start = end;
+  }
+  node.ranges = ranges;
+  return ranges;
+}
+
+/** Where `node` sits inside `ref`: its range as fractions of ref, and how many levels down. */
+export function placeWithin(ref: TreeNode, node: TreeNode): { u0: number; u1: number; depth: number } {
+  const path = pathTo(node);
+  let i = path.indexOf(ref);
+  if (i === -1) throw new Error("node is not inside ref");
+  let u0 = 0;
+  let u1 = 1;
+  let depth = 0;
+  for (; i < path.length - 1; i++) {
+    const parent = path[i]!;
+    const child = path[i + 1]!;
+    const [a, b] = kidRanges(parent)[kidsOf(parent).indexOf(child)]!;
+    const w = u1 - u0;
+    [u0, u1] = [u0 + a * w, u0 + b * w];
+    depth++;
+  }
+  return { u0, u1, depth };
 }

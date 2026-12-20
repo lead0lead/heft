@@ -1,103 +1,80 @@
-import { abs2, compose, scale } from "./geom";
-import { type ScanDocument, type TreeNode, pathTo, placeRoot } from "./layout";
-import { ListPanel } from "./panel";
-import { Renderer, formatBytes } from "./render";
-import {
-  CENTERED,
-  type View,
-  between,
-  fromMobius,
-  parentUpTurn,
-  shortestTurn,
-  slide,
-  toMobius,
-  travel,
-} from "./view";
+import { CATEGORIES, breakdown, dominant } from "./categories";
+import { formatBytes } from "./format";
+import { type Disk, ORIGIN, type Polar, distance, follow, project, towards, unproject } from "./hyper";
+import { type ScanDocument, type TreeNode, anchorOf, clearLayout, locate, pathTo, placeRoot } from "./layout";
+import { MapView } from "./map";
+import { createTuningPanel } from "./tune";
+import { easings, tuning } from "./tuning";
 
 const canvas = document.getElementById("disk") as HTMLCanvasElement;
 const pathBar = document.getElementById("path")!;
 const statsBar = document.getElementById("stats")!;
 const tip = document.getElementById("tip")!;
-const renderer = new Renderer(canvas);
-const panel = new ListPanel(document.getElementById("list")!);
-panel.onClose = () => {
-  document.body.classList.remove("with-list");
-  renderer.resize();
-  redraw();
-};
+const legend = document.getElementById("breakdown")!;
+const map = new MapView(canvas);
 
-function openList(group: TreeNode) {
-  panel.open(group);
-  document.body.classList.add("with-list");
-  renderer.resize();
-  redraw();
-}
-
-// The frame the view is computed from. It follows the user's selection,
-// but while dragging it moves to whatever is nearest the center.
-let focus: TreeNode | undefined;
-let selected: TreeNode | undefined;
-let view: View = CENTERED;
+let root: TreeNode | undefined;
+/** The world point in the middle of the disk. */
+let camera: Polar = ORIGIN;
+/** The cell under the camera, which the path and the breakdown describe. */
+let current: TreeNode | undefined;
 let hovered: TreeNode | undefined;
-let spinning = false;
 let frameTimes: number[] = [];
 const history: TreeNode[] = [];
 
-interface Animation {
-  from: View;
-  to: View;
-  start: number;
-  duration: number;
-}
-let animation: Animation | undefined;
-
-interface Drag {
-  startX: number;
-  startY: number;
-  last: { x: number; y: number };
-  moved: boolean;
-}
-let drag: Drag | undefined;
+/** A glide toward a disk point `to`, as seen from where it started. */
+let glide: { from: Polar; to: Disk; start: number; duration: number } | undefined;
+let drag: { last: Disk; lastTime: number; startX: number; startY: number; moved: boolean; velocity: Disk } | undefined;
+/** Disk units per millisecond the content keeps moving after a throw. */
+let fling: Disk | undefined;
+let lastFrame = 0;
 
 function load(doc: ScanDocument) {
-  placeRoot(doc.tree);
-  focus = doc.tree;
-  selected = doc.tree;
-  view = CENTERED;
+  root = doc.tree;
+  placeRoot(root);
   history.length = 0;
-  if (panel.group) panel.close();
-  updatePath();
+  glide = undefined;
+  fling = undefined;
+  current = undefined;
+  setCamera(ORIGIN);
+}
+
+/** Moves the camera, without letting it drift off past the outermost cells. */
+function setCamera(c: Polar) {
+  if (!root) return;
+  const under = locate(root, c);
+  const limit = under.r1! + 1;
+  if (c.rho > limit) c = { rho: limit, theta: c.theta };
+  camera = c;
+  if (under !== current) {
+    current = under;
+    updatePath();
+    updateLegend();
+  }
   redraw();
 }
 
-/** Glides `node` to the center with its parent above it. */
 function goTo(node: TreeNode, remember = true) {
-  if (!focus || !selected || node === selected) return;
-  if (remember) history.push(selected);
-  const drawn = renderer.drawn.find((d) => d.node === node);
-  focus = node;
-  selected = node;
-  // Not on screen (a far ancestor picked from the path): appear in place.
-  view = drawn ? fromMobius(drawn.toView) : { p: { x: 0, y: 0 }, turn: parentUpTurn(node) };
-  updatePath();
-  animateTo({ p: { x: 0, y: 0 }, turn: parentUpTurn(node) });
-}
-
-function animateTo(to: View) {
-  const turn = Math.abs(shortestTurn(view.turn, to.turn));
-  const duration = Math.min(700, 260 + 110 * travel(view, to) + 120 * (turn / Math.PI));
-  animation = { from: view, to, start: performance.now(), duration };
+  if (remember && current && current !== node) history.push(current);
+  fling = undefined;
+  const target = anchorOf(node);
+  const to = project(target, camera);
+  const units = distance(camera, target);
+  glide = {
+    from: camera,
+    to,
+    start: performance.now(),
+    duration: Math.min(tuning.glideMax, tuning.glideBase + tuning.glidePerUnit * units),
+  };
   redraw();
 }
-
-const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
 function updatePath() {
-  if (!focus) return;
+  if (!current) return;
   pathBar.replaceChildren();
-  for (const n of pathTo(focus)) {
-    if (n === focus) {
-      pathBar.append(n.n);
+  for (const n of pathTo(current)) {
+    if (n === current) {
+      pathBar.append(`${n.n}  ${formatBytes(n.s)}`);
       break;
     }
     const button = document.createElement("button");
@@ -105,45 +82,72 @@ function updatePath() {
     button.onclick = () => goTo(n);
     pathBar.append(button, " / ");
   }
-  pathBar.append(`  ${formatBytes(focus.s)}`);
+}
+
+function updateLegend() {
+  if (!current) return;
+  const folder = current.k === "d" || current.k === "g" || !current.parent ? current : current.parent;
+  const b = breakdown(folder);
+  const total = CATEGORIES.reduce((sum, c) => sum + b[c.id], 0);
+  const title = document.createElement("strong");
+  title.textContent = `${folder.n} · ${formatBytes(folder.s)}`;
+  const bar = document.createElement("div");
+  bar.className = "bar";
+  const rows = document.createElement("div");
+  rows.className = "rows";
+  for (const c of CATEGORIES) {
+    const bytes = b[c.id];
+    if (total === 0 || bytes / total < 0.001) continue;
+    const segment = document.createElement("span");
+    segment.style.background = c.color;
+    segment.style.flexGrow = String(bytes);
+    bar.append(segment);
+    const row = document.createElement("div");
+    const dot = document.createElement("i");
+    dot.style.background = c.color;
+    const label = Object.assign(document.createElement("span"), { textContent: c.label });
+    const value = Object.assign(document.createElement("b"), { textContent: formatBytes(bytes) });
+    const share = Object.assign(document.createElement("em"), { textContent: `${Math.round((100 * bytes) / total)}%` });
+    row.append(dot, label, value, share);
+    rows.append(row);
+  }
+  legend.replaceChildren(title, bar, rows);
 }
 
 let pending = false;
 function redraw() {
   if (pending) return;
   pending = true;
-  requestAnimationFrame(frame);
+  requestAnimationFrame(draw);
 }
 
-function frame(now: number) {
+function draw(now: number) {
   pending = false;
-  if (!focus) return;
-  if (animation) {
-    const t = Math.min(1, (now - animation.start) / animation.duration);
-    view = between(animation.from, animation.to, easeInOut(t));
-    if (t >= 1) animation = undefined;
+  if (!root) return;
+  const dt = lastFrame ? Math.min(now - lastFrame, 50) : 16.7;
+  lastFrame = now;
+  if (glide) {
+    const { from, to, start, duration } = glide;
+    const t = Math.min(1, (now - start) / duration);
+    if (t >= 1) glide = undefined;
+    setCamera(unproject(towards(to, easings[tuning.easing](t)), from));
   }
-  if (spinning) view = { ...view, turn: view.turn + 0.004 };
-
-  const stats = renderer.draw(focus, toMobius(view), selected ?? focus, hovered, panel.group);
-
-  // While dragging, whatever is nearest the center becomes the focus, so
-  // the view never drifts far from it and precision holds.
-  if (drag?.moved) {
-    const nearest = renderer.nearestToCenter();
-    if (nearest && nearest.node !== focus) {
-      focus = nearest.node;
-      view = fromMobius(nearest.toView);
-      updatePath();
-    }
+  if (fling) {
+    setCamera(unproject({ x: -fling.x * dt, y: -fling.y * dt }, camera));
+    fling = { x: fling.x * tuning.friction ** (dt / 16.7), y: fling.y * tuning.friction ** (dt / 16.7) };
+    if (Math.hypot(fling.x, fling.y) * 16.7 < 0.0003) fling = undefined;
   }
-
-  frameTimes.push(stats.ms);
+  const start = performance.now();
+  const cells = map.draw(root, camera, current, drag?.moved || glide ? undefined : hovered);
+  frameTimes.push(performance.now() - start);
   if (frameTimes.length > 60) frameTimes.shift();
   const avg = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
-  statsBar.textContent = `${stats.nodes} nodes · ${avg.toFixed(1)} ms/frame`;
-  if (animation || spinning) redraw();
+  statsBar.textContent = `${cells} cells · ${avg.toFixed(1)} ms/frame`;
+  if (glide || fling) redraw();
+  else lastFrame = 0;
 }
+
+const pct = (share: number) => `${(share * 100).toFixed(share < 0.01 ? 2 : share < 0.1 ? 1 : 0)}%`;
 
 function showTip(node: TreeNode | undefined, x: number, y: number) {
   if (!node) {
@@ -151,71 +155,83 @@ function showTip(node: TreeNode | undefined, x: number, y: number) {
     return;
   }
   const lines: string[] = [];
-  const share = node.parent && node.parent.s > 0 ? node.s / node.parent.s : undefined;
-  let detail = formatBytes(node.s);
-  if (share !== undefined) detail += ` · ${(share * 100).toFixed(share < 0.01 ? 2 : 0)}% of ${node.parent!.n}`;
-  lines.push(detail);
-  if (node.k === "d" && node.f !== undefined) lines.push(`${node.f.toLocaleString("en")} files`);
-  if (node.k === "g") lines.push("Too small to show one by one. Click for a list.");
+  let size = formatBytes(node.s);
+  if (node.parent && node.parent.s > 0) size += ` · ${pct(node.s / node.parent.s)} of ${node.parent.n}`;
+  lines.push(size);
+  if ((node.k === "d" || node.k === "g") && node.f !== undefined) lines.push(`${node.f.toLocaleString("en")} files`);
+  if (node.s > 0 && (node.k === "d" || node.k === "g")) {
+    const d = dominant(node);
+    const label = CATEGORIES.find((c) => c.id === d.category)!.label.toLowerCase();
+    lines.push(d.share > 0.95 ? `All ${label}` : `Mostly ${label} (${pct(d.share)})`);
+  }
+  if (node.k === "g") lines.push("Grouped because each is small; they're further out.");
   if (node.x) lines.push("Another drive, not scanned");
   if (node.u) lines.push("Some contents couldn't be read");
-
-  const title = document.createElement("strong");
-  title.textContent = node.k === "g" ? `+${node.n}` : node.n;
+  const title = Object.assign(document.createElement("strong"), { textContent: node.n });
   tip.replaceChildren(title, ...lines.map((l) => Object.assign(document.createElement("div"), { textContent: l })));
   tip.hidden = false;
-  const w = tip.offsetWidth;
-  tip.style.left = `${Math.min(x + 14, window.innerWidth - w - 8)}px`;
+  tip.style.left = `${Math.min(x + 14, window.innerWidth - tip.offsetWidth - 8)}px`;
   tip.style.top = `${y + 16}px`;
 }
+
+const inside = (z: Disk, r = 0.97) => z.x * z.x + z.y * z.y < r * r;
 
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   canvas.setPointerCapture(e.pointerId);
-  drag = { startX: e.offsetX, startY: e.offsetY, last: { x: e.offsetX, y: e.offsetY }, moved: false };
-  if (animation) {
-    animation = undefined;
-  }
+  const z = map.toDisk(e.offsetX, e.offsetY);
+  drag = { last: z, lastTime: e.timeStamp, startX: e.offsetX, startY: e.offsetY, moved: false, velocity: { x: 0, y: 0 } };
+  glide = undefined;
+  fling = undefined;
 });
 
 canvas.addEventListener("pointermove", (e) => {
+  if (!root) return;
   if (!drag) {
-    const hit = renderer.hitTest(e.offsetX, e.offsetY)?.node;
+    const hit = map.hitTest(root, camera, e.offsetX, e.offsetY);
     if (hit !== hovered) {
       hovered = hit;
       redraw();
     }
+    canvas.style.cursor = hit ? "pointer" : "default";
     showTip(hit, e.clientX, e.clientY);
     return;
   }
   if (!drag.moved && Math.hypot(e.offsetX - drag.startX, e.offsetY - drag.startY) < 4) return;
-  drag.moved = true;
-  hovered = undefined;
-  tip.hidden = true;
-  const from = clampToDisk(renderer.toDisk(drag.last.x, drag.last.y));
-  const to = clampToDisk(renderer.toDisk(e.offsetX, e.offsetY));
-  view = fromMobius(compose(slide(from, to), toMobius(view)));
-  drag.last = { x: e.offsetX, y: e.offsetY };
-  redraw();
+  if (!drag.moved) {
+    drag.moved = true;
+    canvas.style.cursor = "grabbing";
+    hovered = undefined;
+    tip.hidden = true;
+  }
+  const z = map.toDisk(e.offsetX, e.offsetY);
+  if (inside(drag.last) && inside(z)) {
+    setCamera(follow(unproject(drag.last, camera), drag.last, z, camera));
+    const dt = Math.max(e.timeStamp - drag.lastTime, 1);
+    const v = { x: (z.x - drag.last.x) / dt, y: (z.y - drag.last.y) / dt };
+    // Smoothed, so one jittery event doesn't decide the throw.
+    drag.velocity = { x: 0.6 * v.x + 0.4 * drag.velocity.x, y: 0.6 * v.y + 0.4 * drag.velocity.y };
+  }
+  drag.last = z;
+  drag.lastTime = e.timeStamp;
 });
 
 canvas.addEventListener("pointerup", (e) => {
-  if (!drag) return;
-  const wasDrag = drag.moved;
+  if (!drag || !root) return;
+  const ended = drag;
   drag = undefined;
-  if (wasDrag) {
-    // Where the drag ended becomes the selection. Settle by turning about
-    // it until its parent is above it again.
-    if (focus !== selected) {
-      if (selected) history.push(selected);
-      selected = focus;
+  canvas.style.cursor = "default";
+  if (ended.moved) {
+    // A pause before letting go means "put it here", not "throw it".
+    const recent = e.timeStamp - ended.lastTime < 60;
+    if (tuning.fling && recent && Math.hypot(ended.velocity.x, ended.velocity.y) * 16.7 > 0.003) {
+      fling = ended.velocity;
+      redraw();
     }
-    animateTo({ p: view.p, turn: parentUpTurn(focus!) });
     return;
   }
-  const hit = renderer.hitTest(e.offsetX, e.offsetY)?.node;
-  if (hit?.k === "g") openList(hit);
-  else if (hit) goTo(hit);
+  const hit = map.hitTest(root, camera, e.offsetX, e.offsetY);
+  if (hit) goTo(hit);
 });
 
 canvas.addEventListener("pointerleave", () => {
@@ -225,34 +241,42 @@ canvas.addEventListener("pointerleave", () => {
   redraw();
 });
 
-/** Keeps drag points off the rim, where a tiny move would be a huge jump. */
-function clampToDisk(p: { x: number; y: number }) {
-  const max = 0.97;
-  const r2 = abs2(p);
-  return r2 > max * max ? scale(p, max / Math.sqrt(r2)) : p;
-}
-
 function back() {
   const previous = history.pop();
   if (previous) goTo(previous, false);
 }
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && panel.group) panel.close();
-  if (e.key === "Backspace" && selected?.parent) goTo(selected.parent);
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  if ((e.key === "Backspace" || e.key === "ArrowUp") && current?.parent) goTo(current.parent);
   if (e.key === "ArrowLeft" && e.altKey) back();
-  if (e.key === "r") {
-    spinning = !spinning;
-    frameTimes = [];
-    redraw();
-  }
+  if (e.key === "Home" && root) goTo(root);
+  if (e.key === "t") tuningPanel.hidden = !tuningPanel.hidden;
 });
 window.addEventListener("mouseup", (e) => {
   if (e.button === 3) back();
 });
 
+/** After layout values change, the map is rebuilt from scratch, viewed from the root. */
+function relayout() {
+  if (!root) return;
+  clearLayout(root);
+  placeRoot(root);
+  glide = undefined;
+  fling = undefined;
+  current = undefined;
+  history.length = 0;
+  setCamera(camera.rho > 0 ? ORIGIN : camera);
+}
+
+const tuningPanel = createTuningPanel(document.getElementById("tuning")!, (key) => {
+  const layoutKeys = ["rootRadius", "cellWidth", "minDepth", "maxDepth", "minShare"];
+  if (layoutKeys.includes(key)) relayout();
+  else redraw();
+});
+
 window.addEventListener("resize", () => {
-  renderer.resize();
+  map.resize();
   redraw();
 });
 window.addEventListener("dragover", (e) => e.preventDefault());
@@ -262,7 +286,7 @@ window.addEventListener("drop", async (e) => {
   if (file) load(JSON.parse(await file.text()));
 });
 
-renderer.resize();
+map.resize();
 const data = new URLSearchParams(location.search).get("data") ?? "fixture.json";
 fetch(`/${data}`)
   .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
