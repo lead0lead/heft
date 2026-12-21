@@ -81,6 +81,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "heft-geom"
+version = "0.1.0"
+dependencies = [
+ "heft-fixture",
+ "heft-scan",
+]
+
+[[package]]
 name = "heft-scan"
 version = "0.1.0"
 dependencies = [
