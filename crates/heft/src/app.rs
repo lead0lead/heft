@@ -808,7 +808,6 @@ impl App {
         }
         let mut target = None;
         let mut picker = false;
-        let mut copy = false;
         let mut rescan = false;
         let mut edit = false;
         ui.horizontal(|ui| {
@@ -846,13 +845,8 @@ impl App {
                     egui::RichText::new(format_bytes(map.entries[self.current].size))
                         .color(theme.text_muted),
                 );
-                // Copying sits with the path it copies; rescanning with the
-                // place the path starts with.
+                // Rescanning sits with the place the path starts with.
                 ui.add_space(8.0);
-                copy = ui
-                    .small_button("Copy path")
-                    .on_hover_text("Copy this path (Ctrl+C)")
-                    .clicked();
                 rescan = ui
                     .add_enabled(self.busy.is_none(), egui::Button::new("Rescan").small())
                     .on_hover_text(format!("Rescan {} (F5)", self.places[self.here].name))
@@ -877,9 +871,6 @@ impl App {
         }
         if picker {
             self.open_picker(now);
-        }
-        if copy {
-            self.run(Action::CopyPath, self.current, &ctx, now);
         }
         if rescan {
             self.rescan(0, &ctx);
