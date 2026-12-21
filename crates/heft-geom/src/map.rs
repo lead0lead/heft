@@ -42,6 +42,16 @@ impl Default for Settings {
     }
 }
 
+/// A change to the tree, see `Map::edited`.
+pub enum Edit {
+    /// A folder's fresh contents after a rescan.
+    Replace(usize, Node),
+    /// Gone to the trash.
+    Remove(usize),
+    /// Back from the trash, under this parent.
+    Insert(usize, Node),
+}
+
 /// No parent: the root.
 pub const NONE: u32 = u32::MAX;
 
@@ -252,6 +262,92 @@ impl Map {
         self.breakdown(i).dominant()
     }
 
+    /// The names from the root down to `i` (the root's own name left out),
+    /// to find the same item again in a fresh map.
+    pub fn names(&self, i: usize) -> Vec<String> {
+        self.path(i)[1..]
+            .iter()
+            .map(|&n| self.entries[n].name.clone())
+            .collect()
+    }
+
+    /// Follows names down from the root as far as they still exist.
+    pub fn find(&self, names: &[String]) -> usize {
+        let mut i = 0;
+        for name in names {
+            match self.children(i).find(|&c| &self.entries[c].name == name) {
+                Some(c) => i = c,
+                None => break,
+            }
+        }
+        i
+    }
+
+    /// The tree as the scanner's nodes again, with one change made: for a
+    /// rescan (a folder's fresh contents), a move to the trash, or an undo.
+    /// Folder sizes above the change are corrected on the way up. Build a
+    /// new map from the result.
+    pub fn edited(&self, edit: Edit) -> Node {
+        let mut edit = Some(edit);
+        self.rebuild(0, &mut edit)
+            .expect("the root can't be removed")
+    }
+
+    /// One entry and everything below it as nodes (to keep a trashed item
+    /// for an undo).
+    pub fn subtree(&self, i: usize) -> Node {
+        self.rebuild(i, &mut None).unwrap()
+    }
+
+    fn rebuild(&self, i: usize, edit: &mut Option<Edit>) -> Option<Node> {
+        match edit {
+            Some(Edit::Remove(r)) if *r == i => {
+                *edit = None;
+                return None;
+            }
+            Some(Edit::Replace(r, _)) if *r == i => {
+                let Some(Edit::Replace(_, fresh)) = edit.take() else {
+                    unreachable!()
+                };
+                return Some(fresh);
+            }
+            _ => {}
+        }
+        let e = &self.entries[i];
+        let old_kids = self.children(i);
+        let mut children: Vec<Node> = old_kids
+            .clone()
+            .filter_map(|c| self.rebuild(c, edit))
+            .collect();
+        if matches!(edit, Some(Edit::Insert(p, _)) if *p == i) {
+            let Some(Edit::Insert(_, node)) = edit.take() else {
+                unreachable!()
+            };
+            children.push(node);
+        }
+        children.sort_by(|a, b| b.disk.cmp(&a.disk).then_with(|| a.name.cmp(&b.name)));
+        let (mut disk, mut apparent, mut files) = (e.size, e.apparent, e.files);
+        if e.kind == Kind::Dir {
+            // A folder's own blocks are what its size has beyond its children's.
+            let old_disk: u64 = self.entries[old_kids.clone()].iter().map(|c| c.size).sum();
+            let old_apparent: u64 = self.entries[old_kids].iter().map(|c| c.apparent).sum();
+            disk = e.size - old_disk + children.iter().map(|c| c.disk).sum::<u64>();
+            apparent = e.apparent - old_apparent + children.iter().map(|c| c.apparent).sum::<u64>();
+            files = children.iter().map(|c| c.files).sum();
+        }
+        Some(Node {
+            name: e.name.clone().into(),
+            kind: e.kind,
+            disk,
+            apparent,
+            files,
+            mtime: e.mtime,
+            unreadable: e.unreadable,
+            mount_point: e.mount_point,
+            children,
+        })
+    }
+
     fn compute_breakdowns(&mut self) {
         // Children come after parents, so walking backwards finishes every
         // folder's children before the folder itself.
@@ -366,6 +462,53 @@ mod tests {
             assert_eq!(map.locate(map.anchor(i)), i);
         }
         assert_eq!(distance(map.anchor(0), crate::hyper::ORIGIN), 0.0);
+    }
+
+    #[test]
+    fn removing_and_restoring_an_item_corrects_the_sizes_above() {
+        let map = Map::from_scan(heft_fixture::home(5, 0.3), Settings::default());
+        let pictures = map.find(&["Pictures".into()]);
+        let camera = map.find(&["Pictures".into(), "Camera".into()]);
+        let kept = map.subtree(camera);
+        let lost = map.entries[camera].size;
+        let without = Map::from_scan(map.edited(Edit::Remove(camera)), Settings::default());
+        assert_eq!(without.root().size, map.root().size - lost);
+        assert_eq!(
+            without.root().files,
+            map.root().files - map.entries[camera].files
+        );
+        let pictures_now = without.find(&["Pictures".into()]);
+        assert_eq!(
+            without.entries[pictures_now].size,
+            map.entries[pictures].size - lost
+        );
+        let back = Map::from_scan(
+            without.edited(Edit::Insert(pictures_now, kept)),
+            Settings::default(),
+        );
+        assert_eq!(back.root().size, map.root().size);
+        assert_eq!(back.entries.len(), map.entries.len());
+        assert_eq!(
+            back.find(&["Pictures".into(), "Camera".into()]),
+            back.find(&back.names(camera))
+        );
+    }
+
+    #[test]
+    fn a_rescan_takes_the_fresh_contents() {
+        let map = Map::from_scan(
+            dir(
+                "root",
+                vec![dir("a", vec![file("a1", 300_000)]), file("b", 100_000)],
+            ),
+            Settings::default(),
+        );
+        let a = map.find(&["a".into()]);
+        let fresh = dir("a", vec![file("a1", 300_000), file("a2", 900_000)]);
+        let grown = Map::from_scan(map.edited(Edit::Replace(a, fresh)), Settings::default());
+        // a2 takes 901,120 bytes on disk: 900,000 rounded up to 4 KiB blocks.
+        assert_eq!(grown.root().size, map.root().size + 901_120);
+        assert_eq!(grown.entries[grown.find(&["a".into()])].files, 2);
     }
 
     #[test]

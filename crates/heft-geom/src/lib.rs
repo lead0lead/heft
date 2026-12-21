@@ -8,4 +8,4 @@ pub mod map;
 
 pub use category::{Breakdown, Category};
 pub use hyper::{Camera, Disk, ORIGIN, Polar};
-pub use map::{Entry, Map, Settings};
+pub use map::{Edit, Entry, Map, Settings};
