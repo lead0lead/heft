@@ -55,6 +55,9 @@ struct Glide {
     start: f64,
     duration: f64,
     then: Option<Then>,
+    /// The folder it heads for, by name, so it can carry on when a scan
+    /// redraws the map underneath it.
+    aim: Option<Vec<String>>,
 }
 
 /// The map's opacity going from one value to the other.
@@ -94,7 +97,8 @@ struct Toast {
     undo: Option<Undo>,
 }
 
-type Scanned = (usize, Result<Map, String>);
+/// A place's map, and whether the scan is done or this is a snapshot of it.
+type Scanned = (usize, Result<Map, String>, bool);
 type Loaded = (PathBuf, Option<egui::ColorImage>);
 type Finished = (usize, Edited);
 
@@ -252,22 +256,36 @@ impl App {
         let send = self.scans.0.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = heft_scan::scan(&path, heft_scan::Options::default())
+            // The map grows while the scan runs: each snapshot is laid out
+            // here, off the UI thread, and the scan waits for none of it.
+            let progress = |tree| {
+                let _ = send.send((i, Ok(Map::from_scan(tree, Settings::default())), false));
+                ctx.request_repaint();
+            };
+            let result = heft_scan::scan_live(&path, heft_scan::Options::default(), progress)
                 .map(|tree| Map::from_scan(tree, Settings::default()))
                 .map_err(|e| format!("Couldn't be scanned: {e}"));
-            let _ = send.send((i, result));
+            let _ = send.send((i, result, true));
             ctx.request_repaint();
         });
     }
 
-    fn scanned(&mut self, i: usize, result: Result<Map, String>, now: f64) {
+    fn scanned(&mut self, i: usize, result: Result<Map, String>, last: bool, now: f64) {
         match result {
             Ok(map) => {
-                self.places[i].map = Some(Arc::new(map));
-                self.places[i].state = State::Idle;
+                let map = Arc::new(map);
+                let before = self.places[i].map.replace(Arc::clone(&map));
+                if last {
+                    self.places[i].state = State::Idle;
+                }
                 if i == self.here && self.view == View::Map {
-                    self.set_camera(ORIGIN);
-                    self.settle(now);
+                    match before {
+                        Some(before) => self.carry(&before, &map, now),
+                        None => {
+                            self.set_camera(ORIGIN);
+                            self.settle(now);
+                        }
+                    }
                 } else if self.view == View::Picker
                     && self.fade.is_none()
                     && self.glide.is_none()
@@ -279,6 +297,58 @@ impl App {
             }
             Err(e) => self.places[i].state = State::Failed(e),
         }
+    }
+
+    /// Keeps the view steady when a newer map of the same place replaces
+    /// the one on screen: the camera stays at the same spot in the same
+    /// folder (as a share of its depth and angle), and a glide heads on
+    /// for the folder it was going to.
+    fn carry(&mut self, before: &Map, after: &Map, now: f64) {
+        let names = before.names(self.current);
+        let node = after.find(&names);
+        let camera = if after.names(node).len() < names.len() {
+            after.anchor(node)
+        } else if node == 0 {
+            self.camera
+        } else {
+            let (old, new) = (&before.entries[self.current], &after.entries[node]);
+            let depth = ((self.camera.rho - old.r0) / (old.r1 - old.r0)).clamp(0.0, 1.0);
+            let angle = ((self.camera.theta - old.t0).rem_euclid(std::f64::consts::TAU)
+                / (old.t1 - old.t0))
+                .clamp(0.0, 1.0);
+            Polar {
+                rho: new.r0 + depth * (new.r1 - new.r0),
+                theta: new.t0 + angle * (new.t1 - new.t0),
+            }
+        };
+        // Node numbers belong to one map.
+        self.hovered = None;
+        self.menu_node = None;
+        self.history.clear();
+        self.set_camera(camera);
+        match self.glide.take() {
+            Some(Glide {
+                then: Some(then), ..
+            }) => self.glide_to(ORIGIN, now, Some(then)),
+            Some(Glide { aim: Some(aim), .. }) => {
+                let target = after.find(&aim);
+                self.glide_to(after.anchor(target), now, None);
+                if let Some(g) = &mut self.glide {
+                    g.aim = Some(aim);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the place on screen is still being scanned, so its map is a
+    /// snapshot that changes under any edit.
+    fn still_scanning(&mut self, now: f64) -> bool {
+        let scanning = matches!(self.places[self.here].state, State::Scanning);
+        if scanning {
+            self.toast("That can wait until the scan is done", now);
+        }
+        scanning
     }
 
     /// Puts a place's map on screen, centered on its root, fading in over the picker.
@@ -360,6 +430,7 @@ impl App {
                 ctx.copy_text(path.display().to_string());
                 return self.toast("Path copied", now);
             }
+            Action::Rescan | Action::MoveToTrash if self.still_scanning(now) => return,
             Action::Rescan => return self.rescan(node, ctx),
             Action::MoveToTrash => {
                 self.confirm_trash = Some(node);
@@ -583,16 +654,21 @@ impl App {
             start: now,
             duration: (GLIDE_BASE + GLIDE_PER_UNIT * units).min(GLIDE_MAX),
             then,
+            aim: None,
         });
     }
 
     fn go_to(&mut self, node: usize, now: f64) {
         let Some(map) = self.map() else { return };
         let target = map.anchor(node);
+        let aim = map.names(node);
         if node != self.current {
             self.history.push(self.current);
         }
         self.glide_to(target, now, None);
+        if let Some(g) = &mut self.glide {
+            g.aim = Some(aim);
+        }
     }
 
     /// The place the picker's panel describes: under the pointer, or in the middle.
@@ -605,8 +681,8 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let now = ui.input(|i| i.time);
-        while let Ok((i, result)) = self.scans.1.try_recv() {
-            self.scanned(i, result, now);
+        while let Ok((i, result, last)) = self.scans.1.try_recv() {
+            self.scanned(i, result, last, now);
         }
         while let Ok((place, edited)) = self.edits.1.try_recv() {
             self.finished(place, edited, now);
@@ -939,6 +1015,14 @@ impl App {
                         .small()
                         .color(theme.text_muted),
                 );
+                let place = &self.places[self.here];
+                if let (State::Scanning, Some(map)) = (&place.state, &place.map) {
+                    let files = info::group_digits(map.entries[0].files);
+                    ui.label(
+                        egui::RichText::new(format!("Scanning… {files} files so far"))
+                            .color(theme.text_muted),
+                    );
+                }
                 // The empty rest of the bar turns it into a text field, as in file managers.
                 edit = ui
                     .allocate_response(ui.available_size(), Sense::click())
@@ -953,7 +1037,7 @@ impl App {
         if picker {
             self.open_picker(now);
         }
-        if rescan {
+        if rescan && !self.still_scanning(now) {
             self.rescan(0, &ctx);
         }
         if edit {
@@ -1625,10 +1709,10 @@ impl App {
         if open {
             self.run(Action::Open, self.current, ctx, now);
         }
-        if trash && self.current != 0 {
+        if trash && self.current != 0 && !self.still_scanning(now) {
             self.confirm_trash = Some(self.current);
         }
-        if rescan {
+        if rescan && !self.still_scanning(now) {
             self.rescan(0, ctx);
         }
         if copy {
