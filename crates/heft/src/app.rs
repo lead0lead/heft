@@ -913,6 +913,7 @@ impl App {
             path: &path,
             preview: preview.as_ref(),
             changed: self.changed_here(),
+            saved: self.saved,
         };
         if let Some(action) = info::panel(ui, &item, theme) {
             self.run(action, node, ui.ctx(), now);
@@ -1717,7 +1718,10 @@ impl App {
             let (title, actions) = match self.view {
                 View::Map => {
                     let kind = self.map().unwrap().entries[node].kind;
-                    (self.name_of(node), Action::for_entry(kind, node == 0))
+                    (
+                        self.name_of(node),
+                        Action::for_entry(kind, node == 0, self.saved),
+                    )
                 }
                 View::Picker => (self.places[node].name.clone(), Action::FOR_PLACE.to_vec()),
             };

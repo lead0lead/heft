@@ -43,14 +43,15 @@ impl Action {
     ];
 
     /// What makes sense for an entry: "Open with" only for files, rescanning
-    /// only folders, and the trash for anything but the root.
-    pub fn for_entry(kind: Kind, root: bool) -> Vec<Action> {
+    /// only folders (and not in a saved scan), and the trash for anything
+    /// but the root.
+    pub fn for_entry(kind: Kind, root: bool, saved: bool) -> Vec<Action> {
         let mut actions = vec![Action::Open];
         if kind != Kind::Dir {
             actions.push(Action::OpenWith);
         }
         actions.extend([Action::ShowInFolder, Action::Terminal, Action::CopyPath]);
-        if kind == Kind::Dir {
+        if kind == Kind::Dir && !saved {
             actions.push(Action::Rescan);
         }
         if !root {
@@ -72,6 +73,8 @@ pub struct Item<'a> {
     pub preview: Option<&'a egui::TextureHandle>,
     /// Something in its folder changed on disk since the scan.
     pub changed: bool,
+    /// From a scan saved by heft-scan, which can't be rescanned here.
+    pub saved: bool,
 }
 
 /// Draws the panel; returns the action clicked, if any.
@@ -141,7 +144,7 @@ pub fn panel(ui: &mut egui::Ui, item: &Item, theme: &Theme) -> Option<Action> {
     ui.add_space(10.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for action in Action::for_entry(e.kind, item.node == 0) {
+        for action in Action::for_entry(e.kind, item.node == 0, item.saved) {
             if ui.button(action.label()).clicked() {
                 clicked = Some(action);
             }
