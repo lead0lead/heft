@@ -1,10 +1,14 @@
 // Cell colors: files take their category's color, folders a tint of what
 // they mostly hold.
 
-import { type Category, colorOf, dominant } from "./categories";
+import { type Category, dominant } from "./categories";
 import type { TreeNode } from "./layout";
+import { onThemeChange, theme } from "./theme";
 
-const colors = new WeakMap<TreeNode, string>();
+let colors = new WeakMap<TreeNode, string>();
+onThemeChange(() => (colors = new WeakMap()));
+
+export const colorOf = (category: Category): string => theme.categories[category];
 
 export function nodeColor(node: TreeNode): string {
   let color = colors.get(node);
@@ -16,8 +20,8 @@ export function nodeColor(node: TreeNode): string {
 }
 
 function computeColor(node: TreeNode): string {
-  if (!node.parent) return "#fbfaf7";
-  if (node.x) return "#cfd3d8";
+  if (!node.parent) return theme.root;
+  if (node.x) return theme.rim;
   const { category, share } = dominant(node);
   const color = colorOf(category as Category);
   if (node.k !== "d") return color;
@@ -25,7 +29,7 @@ function computeColor(node: TreeNode): string {
   // all one kind, faintly if it's a mix.
   // In five steps, so there are few distinct colors to fill.
   const mixed = Math.round((1 - share) * 4) / 4;
-  return mix(color, "#efece6", 0.2 + 0.5 * mixed);
+  return mix(color, theme.disk, theme.folderTint + 0.5 * mixed);
 }
 
 /** Parses "#rrggbb" or "rgb(r, g, b)". */
@@ -48,5 +52,5 @@ export function mix(a: string, b: string, t: number): string {
 /** Dark or light text, whichever reads better on a fill. */
 export function textOn(fill: string): string {
   const [r, g, b] = rgb(fill);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 150 ? "#1d1d24" : "#ffffff";
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 150 ? theme.textOnLight : theme.textOnDark;
 }

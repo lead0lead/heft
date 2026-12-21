@@ -8,6 +8,8 @@ import { CATEGORIES, breakdown } from "./categories";
 import { formatBytes } from "./format";
 import { type Disk, type Polar, distance, project, scaleAt, translate, unproject } from "./hyper";
 import type { TreeNode } from "./layout";
+import { colorOf } from "./colors";
+import { theme } from "./theme";
 import { tuning } from "./tuning";
 
 export interface Place {
@@ -25,12 +27,9 @@ export interface Place {
   at: Polar;
 }
 
-const BACKGROUND = "#f4f2ee";
 const FONT = "system-ui, sans-serif";
 /** How far the usage ring reaches beyond the disc (hyperbolic units). */
 const RING = 0.4;
-const FREE = "#e2ddd2";
-const USED = "#9b958a";
 
 /** Places discs around the middle, far enough apart that their rings don't touch. */
 export function arrange(places: Omit<Place, "at">[]): Place[] {
@@ -63,7 +62,7 @@ export class PickerView {
     ctx.clearRect(0, 0, this.canvas.clientWidth, this.canvas.clientHeight);
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, 2 * Math.PI);
-    ctx.fillStyle = BACKGROUND;
+    ctx.fillStyle = theme.disk;
     ctx.fill();
 
     // Spokes from the middle to each place, along the geodesics joining them.
@@ -76,7 +75,7 @@ export class PickerView {
         else ctx.lineTo(x, y);
       }
     }
-    ctx.strokeStyle = "#cfc9bd";
+    ctx.strokeStyle = theme.rim;
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -84,7 +83,7 @@ export class PickerView {
     const [hx, hy] = this.screen(hubZ);
     const hubSize = Math.min(13, scaleAt(hubZ) * this.R * 0.07);
     if (hubSize >= 8) {
-      ctx.fillStyle = "#6b6b75";
+      ctx.fillStyle = theme.textMuted;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.font = `500 ${Math.round(hubSize)}px ${FONT}`;
@@ -95,7 +94,7 @@ export class PickerView {
 
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, 2 * Math.PI);
-    ctx.strokeStyle = "#cfc9bd";
+    ctx.strokeStyle = theme.rim;
     ctx.stroke();
   }
 
@@ -129,13 +128,13 @@ export class PickerView {
       const b = breakdown(place.tree);
       const scanned = CATEGORIES.reduce((s, c) => s + b[c.id], 0);
       // Space used outside the scanned folder (the system, other users).
-      if (used > scanned) segments.push([(used - scanned) / total, USED]);
-      for (const c of CATEGORIES) if (b[c.id] > 0) segments.push([b[c.id] / total, c.color]);
+      if (used > scanned) segments.push([(used - scanned) / total, theme.used]);
+      for (const c of CATEGORIES) if (b[c.id] > 0) segments.push([b[c.id] / total, colorOf(c.id)]);
     } else if (total > 0) {
-      segments.push([used / total, USED]);
+      segments.push([used / total, theme.used]);
     }
     const filled = segments.reduce((s, [f]) => s + f, 0);
-    if (filled < 1) segments.push([1 - filled, FREE]);
+    if (filled < 1) segments.push([1 - filled, theme.free]);
     let a = -Math.PI / 2;
     for (const [fraction, color] of segments) {
       const b = a + 2 * Math.PI * fraction;
@@ -150,13 +149,13 @@ export class PickerView {
 
     const disc: number[] = [];
     this.around(z, inner, 0, 2 * Math.PI, disc);
-    this.fillPolygon(disc, "#fbfaf7");
+    this.fillPolygon(disc, theme.root);
     if (hovered) {
       const edge: number[] = [];
       this.around(z, outer, 0, 2 * Math.PI, edge);
       this.tracePolygon(edge);
       ctx.lineWidth = 2;
-      ctx.strokeStyle = "#1d1d24";
+      ctx.strokeStyle = theme.text;
       ctx.stroke();
     }
 
@@ -181,10 +180,10 @@ export class PickerView {
     else if (place.status === "unavailable") notes.push(place.problem ?? "Unavailable", "Unavailable");
     else if (place.total) notes.push(`of ${formatBytes(total)} · ${formatBytes(total - used)} free`, `${formatBytes(total - used)} free`);
     const lines: [string[], string, string][] = [
-      [[place.name], `600 ${Math.round(size)}px ${FONT}`, "#1d1d24"],
-      [[formatBytes(used)], `400 ${Math.round(size * 1.3)}px ${FONT}`, "#1d1d24"],
+      [[place.name], `600 ${Math.round(size)}px ${FONT}`, theme.text],
+      [[formatBytes(used)], `400 ${Math.round(size * 1.3)}px ${FONT}`, theme.text],
     ];
-    if (notes.length && size >= 9) lines.push([notes, `400 ${Math.round(size * 0.8)}px ${FONT}`, "#6b6b75"]);
+    if (notes.length && size >= 9) lines.push([notes, `400 ${Math.round(size * 0.8)}px ${FONT}`, theme.textMuted]);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const step = size * 1.25;

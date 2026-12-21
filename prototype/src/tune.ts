@@ -1,6 +1,7 @@
 // The tuning panel (T): sliders for the values in tuning.ts. A development
 // aid for finding the right feel, not part of the eventual app.
 
+import { type ThemeChoice, chooseTheme, fromBase16, theme, themeChoice, toToml } from "./theme";
 import { type Easing, type Tuning, defaults, easings, reset, save, tuning } from "./tuning";
 
 type NumberKey = { [K in keyof Tuning]: Tuning[K] extends number ? K : never }[keyof Tuning];
@@ -82,11 +83,56 @@ export function createTuningPanel(root: HTMLElement, onChange: (key: keyof Tunin
     buttons.append(resetButton, copyButton);
 
     const title = Object.assign(document.createElement("strong"), { textContent: "Tuning (T to hide)" });
-    root.replaceChildren(title, ...rows, buttons);
+    root.replaceChildren(title, ...rows, buttons, ...themeSection());
   };
 
   build();
   return root;
+}
+
+/** Theme choice, a box to paste a base16 scheme into, and the current theme as TOML. */
+function themeSection(): HTMLElement[] {
+  const heading = Object.assign(document.createElement("strong"), { textContent: "Theme" });
+  const { choice, custom } = themeChoice();
+  const select = document.createElement("select");
+  const options: [ThemeChoice, string][] = [
+    ["auto", "Follow the system"],
+    ["light", "heft light"],
+    ["dark", "heft dark"],
+  ];
+  if (custom) options.push(["custom", custom.name]);
+  for (const [value, text] of options) select.append(new Option(text, value, false, value === choice));
+  select.onchange = () => chooseTheme(select.value as ThemeChoice);
+  const choose = row("Colors", choice === "auto");
+  choose.append(select);
+
+  const paste = Object.assign(document.createElement("textarea"), {
+    placeholder: "Paste a base16 scheme (YAML or JSON)",
+    spellcheck: false,
+  });
+  const error = Object.assign(document.createElement("div"), { className: "error" });
+  const apply = Object.assign(document.createElement("button"), { textContent: "Use base16 scheme" });
+  apply.onclick = () => {
+    try {
+      chooseTheme("custom", fromBase16(paste.value));
+      error.textContent = "";
+      paste.value = "";
+      select.append(new Option(themeChoice().custom!.name, "custom", true, true));
+      select.value = "custom";
+    } catch (e) {
+      error.textContent = `Not a base16 scheme: ${(e as Error).message}`;
+    }
+  };
+  const copy = Object.assign(document.createElement("button"), { textContent: "Copy as theme.toml" });
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(toToml(theme));
+    copy.textContent = "Copied";
+    setTimeout(() => (copy.textContent = "Copy as theme.toml"), 1200);
+  };
+  const buttons = document.createElement("div");
+  buttons.className = "buttons";
+  buttons.append(apply, copy);
+  return [heading, choose, paste, error, buttons];
 }
 
 function row(text: string, isDefault: boolean): HTMLLabelElement {

@@ -6,9 +6,9 @@ import { nodeColor, textOn } from "./colors";
 import { formatBytes } from "./format";
 import { type Disk, type Polar, Projector, project, scaleAt, unproject, visibleSpread, wedgeDistance } from "./hyper";
 import { type TreeNode, kidsOf, locate, placeKids } from "./layout";
+import { theme } from "./theme";
 import { tuning } from "./tuning";
 
-const BACKGROUND = "#f4f2ee";
 const FONT = "system-ui, sans-serif";
 
 interface Cell {
@@ -70,7 +70,7 @@ export class MapView {
       ctx.clearRect(0, 0, this.width, this.height);
       ctx.beginPath();
       ctx.arc(cx, cy, R, 0, 2 * Math.PI);
-      ctx.fillStyle = BACKGROUND;
+      ctx.fillStyle = theme.disk;
       ctx.fill();
     }
 
@@ -156,12 +156,12 @@ export class MapView {
     ctx.beginPath();
     for (const cell of cells) if (cell.maxx - cell.minx > 4 && cell.maxy - cell.miny > 4) this.trace(cell.pts);
     ctx.lineWidth = 1;
-    ctx.strokeStyle = BACKGROUND;
+    ctx.strokeStyle = theme.gap;
     ctx.stroke();
 
     for (const [node, width, color] of [
-      [current, 1.5, "rgba(29, 29, 36, 0.45)"],
-      [hovered, 2, "#1d1d24"],
+      [current, 1.5, theme.textMuted],
+      [hovered, 2, theme.text],
     ] as const) {
       const cell = node && cells.find((c) => c.node === node);
       if (!cell) continue;
@@ -177,10 +177,10 @@ export class MapView {
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, 2 * Math.PI);
     ctx.lineWidth = 1;
-    ctx.strokeStyle = "#cfc9bd";
+    ctx.strokeStyle = theme.rim;
     ctx.stroke();
     // The reticle marks the point the breadcrumb describes.
-    ctx.strokeStyle = "rgba(196, 85, 59, 0.6)";
+    ctx.strokeStyle = theme.accent;
     ctx.beginPath();
     ctx.moveTo(cx - 6, cy);
     ctx.lineTo(cx + 6, cy);

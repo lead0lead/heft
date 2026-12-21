@@ -6,15 +6,15 @@
 import type { TreeNode } from "./layout";
 
 export const CATEGORIES = [
-  { id: "video", label: "Video", color: "#c4553b" },
-  { id: "images", label: "Images", color: "#d49a2a" },
-  { id: "audio", label: "Audio", color: "#8a5fb0" },
-  { id: "documents", label: "Documents", color: "#3f7fbf" },
-  { id: "archives", label: "Archives & disk images", color: "#2f978a" },
-  { id: "apps", label: "Apps, games & code", color: "#6b8f3a" },
-  { id: "cache", label: "Caches", color: "#8f7b6a" },
-  { id: "trash", label: "Trash", color: "#5d5d66" },
-  { id: "other", label: "Other", color: "#a8a196" },
+  { id: "video", label: "Video" },
+  { id: "images", label: "Images" },
+  { id: "audio", label: "Audio" },
+  { id: "documents", label: "Documents" },
+  { id: "archives", label: "Archives & disk images" },
+  { id: "apps", label: "Apps, games & code" },
+  { id: "cache", label: "Caches" },
+  { id: "trash", label: "Trash" },
+  { id: "other", label: "Other" },
 ] as const;
 
 export type Category = (typeof CATEGORIES)[number]["id"];
@@ -101,4 +101,3 @@ export function dominant(node: TreeNode): { category: Category; share: number } 
   return { category: best, share: total > 0 ? b[best] / total : 0 };
 }
 
-export const colorOf = (category: Category): string => CATEGORIES.find((c) => c.id === category)!.color;

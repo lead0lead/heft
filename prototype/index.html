@@ -9,9 +9,9 @@
       body {
         margin: 0;
         height: 100%;
-        background: #e9e6e0;
+        background: var(--background);
         font: 13px system-ui, sans-serif;
-        color: #1d1d24;
+        color: var(--text);
       }
       canvas {
         display: block;
@@ -30,34 +30,38 @@
         border: 0;
         background: none;
         padding: 0;
-        color: #4a6fa5;
+        color: var(--text);
         cursor: pointer;
+        text-decoration: underline;
+        text-decoration-color: var(--rim);
+        text-underline-offset: 3px;
       }
       #path button.place {
-        color: #1d1d24;
+        text-decoration: none;
+        color: var(--text);
         font-weight: 600;
         padding: 2px 8px;
         border-radius: 6px;
-        background: #f4f2ee;
-        border: 1px solid #dcd7cc;
+        background: var(--disk);
+        border: 1px solid var(--rim);
       }
       #path button.place::after {
         content: " ▾";
-        color: #6b6b75;
+        color: var(--text-muted);
         font-weight: 400;
       }
       #stats {
         position: fixed;
         top: 12px;
         right: 16px;
-        color: #6b6b75;
+        color: var(--text-muted);
         font-variant-numeric: tabular-nums;
       }
       #tip {
         position: fixed;
         pointer-events: none;
-        background: #1d1d24;
-        color: #f4f2ee;
+        background: var(--text);
+        color: var(--disk);
         padding: 6px 9px;
         border-radius: 6px;
         line-height: 1.45;
@@ -71,7 +75,7 @@
         position: fixed;
         bottom: 10px;
         left: 16px;
-        color: #6b6b75;
+        color: var(--text-muted);
       }
       #tuning {
         position: fixed;
@@ -79,8 +83,8 @@
         bottom: 36px;
         width: 290px;
         padding: 10px 12px;
-        background: rgba(251, 250, 247, 0.96);
-        border: 1px solid #dcd7cc;
+        background: var(--disk);
+        border: 1px solid var(--rim);
         border-radius: 8px;
         display: grid;
         gap: 4px;
@@ -96,12 +100,30 @@
         gap: 6px;
       }
       #tuning .changed {
-        color: #4a6fa5;
+        color: var(--accent);
         font-weight: 600;
       }
       #tuning output {
         text-align: right;
         font-variant-numeric: tabular-nums;
+      }
+      #tuning textarea {
+        font: 11px ui-monospace, monospace;
+        height: 70px;
+        background: var(--background);
+        color: var(--text);
+        border: 1px solid var(--rim);
+      }
+      #tuning select,
+      #tuning button {
+        font: inherit;
+        color: var(--text);
+        background: var(--background);
+        border: 1px solid var(--rim);
+        border-radius: 4px;
+      }
+      #tuning .error {
+        color: var(--accent);
       }
       #tuning .buttons {
         display: flex;
@@ -147,7 +169,7 @@
       }
       #breakdown em {
         font-style: normal;
-        color: #6b6b75;
+        color: var(--text-muted);
         text-align: right;
         font-variant-numeric: tabular-nums;
       }

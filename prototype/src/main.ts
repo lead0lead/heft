@@ -1,9 +1,11 @@
 import { type Breakdown, CATEGORIES, breakdown, dominant } from "./categories";
+import { colorOf } from "./colors";
 import { formatBytes } from "./format";
 import { type Disk, ORIGIN, type Polar, distance, follow, project, towards, unproject } from "./hyper";
 import { type ScanDocument, type TreeNode, anchorOf, clearLayout, locate, pathTo, placeRoot } from "./layout";
 import { MapView } from "./map";
 import { type Place, PickerView, arrange } from "./picker";
+import { onThemeChange } from "./theme";
 import { createTuningPanel } from "./tune";
 import { easings, tuning } from "./tuning";
 
@@ -253,12 +255,12 @@ function renderLegend(heading: string, b?: Breakdown, free?: number) {
     const bytes = b[c.id];
     if (total === 0 || bytes / total < 0.001) continue;
     const segment = document.createElement("span");
-    segment.style.background = c.color;
+    segment.style.background = colorOf(c.id);
     segment.style.flexGrow = String(bytes);
     bar.append(segment);
     const row = document.createElement("div");
     const dot = document.createElement("i");
-    dot.style.background = c.color;
+    dot.style.background = colorOf(c.id);
     const label = Object.assign(document.createElement("span"), { textContent: c.label });
     const value = Object.assign(document.createElement("b"), { textContent: formatBytes(bytes) });
     const share = Object.assign(document.createElement("em"), { textContent: `${Math.round((100 * bytes) / total)}%` });
@@ -475,6 +477,11 @@ function relayout() {
   if (scene === "map") setCamera(ORIGIN);
   else setPickerCamera(ORIGIN);
 }
+
+onThemeChange(() => {
+  updateLegend();
+  redraw();
+});
 
 const tuningPanel = createTuningPanel(document.getElementById("tuning")!, (key) => {
   const layoutKeys = ["rootRadius", "cellWidth", "minDepth", "maxDepth"];
