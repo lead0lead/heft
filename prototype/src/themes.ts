@@ -3,11 +3,11 @@
 // native app's ~/.config/heft/theme.toml will use, so a theme made against
 // the prototype keeps working.
 //
-// The file-type colors were chosen by search, not by eye: six hues near
-// intuitive anchors (video red, images amber, audio violet, documents blue,
-// archives teal, apps green), with lightness varied, so that every pair
-// stays apart for protanopes and deuteranopes (OKLab ΔE ≥ 9.7 in both
-// modes) and for everyone else (≥ 18). Any two file types can sit side by
+// The file-type colors were chosen by search, not by eye: six hues held
+// within 10° of intuitive anchors (video crimson, images gold, audio violet,
+// documents blue, archives teal, apps green), with lightness varied, so
+// that every pair stays apart for protanopes and deuteranopes (OKLab
+// ΔE ≥ 9.9 in both modes) and for everyone else (≥ 18.7). Any two file types can sit side by
 // side in the map, so all pairs count, not just neighbours. Caches, trash
 // and other are quiet grays on purpose: they're the space you mostly don't
 // care about.
@@ -32,8 +32,10 @@ export interface Theme {
   /** Labels on fills, chosen per fill for contrast. */
   textOnDark: string;
   textOnLight: string;
-  /** The reticle and keyboard focus. */
+  /** The reticle and keyboard focus. Neutral by default, so it never reads as a file type. */
   accent: string;
+  /** CSS font family for all text. */
+  font: string;
   /** Used and free space in the picker's rings, where no breakdown is known. */
   used: string;
   free: string;
@@ -54,17 +56,18 @@ export const LIGHT: Theme = {
   textMuted: "#6b6b75",
   textOnDark: "#ffffff",
   textOnLight: "#1d1d24",
-  accent: "#d23f2f",
+  accent: "#1d1d24",
+  font: "system-ui, sans-serif",
   used: "#9b958a",
   free: "#e2ddd2",
   folderTint: 0.2,
   categories: {
-    video: "#a1183f",
-    images: "#a97201",
-    audio: "#d588f5",
-    documents: "#1251b5",
-    archives: "#06a098",
-    apps: "#acb917",
+    video: "#9d1135",
+    images: "#d79e08",
+    audio: "#b472e1",
+    documents: "#2c4eb7",
+    archives: "#17b7ab",
+    apps: "#308a14",
     cache: "#998d7e",
     trash: "#6b6b75",
     other: "#bdb8ae",
@@ -83,17 +86,18 @@ export const DARK: Theme = {
   textMuted: "#a19f98",
   textOnDark: "#f0efec",
   textOnLight: "#111111",
-  accent: "#ff6b57",
+  accent: "#f0efec",
+  font: "system-ui, sans-serif",
   used: "#6e6a62",
   free: "#2f2e2b",
   folderTint: 0.25,
   categories: {
-    video: "#ca445f",
-    images: "#c18412",
-    audio: "#873ca4",
-    documents: "#3b79e0",
-    archives: "#1ba79f",
-    apps: "#626a08",
+    video: "#cb445a",
+    images: "#ba8904",
+    audio: "#8544af",
+    documents: "#618bf9",
+    archives: "#04a89d",
+    apps: "#237701",
     cache: "#7d7366",
     trash: "#8a8a95",
     other: "#4d4b46",
@@ -128,7 +132,8 @@ export function fromBase16(text: string): Theme {
     textMuted: b("base04"),
     textOnDark: dark ? b("base05") : b("base00"),
     textOnLight: dark ? b("base00") : b("base05"),
-    accent: b("base09"),
+    accent: b("base05"),
+    font: "system-ui, sans-serif",
     used: b("base03"),
     free: b("base02"),
     folderTint: 0.25,

@@ -385,6 +385,7 @@ canvas.addEventListener("pointermove", (e) => {
   if (!drag.moved && Math.hypot(e.offsetX - drag.startX, e.offsetY - drag.startY) < 4) return;
   if (!drag.moved) {
     drag.moved = true;
+    triedMoving("drag");
     canvas.style.cursor = "grabbing";
     hovered = undefined;
     pickerHovered = undefined;
@@ -425,7 +426,10 @@ canvas.addEventListener("pointerup", (e) => {
     return;
   }
   const hit = map.hitTest(root, camera, e.offsetX, e.offsetY);
-  if (hit) goTo(hit);
+  if (hit) {
+    triedMoving("click");
+    goTo(hit);
+  }
 });
 
 // Two-finger scrolling on a touchpad arrives as wheel events: it pans the
@@ -453,6 +457,7 @@ canvas.addEventListener(
     hovered = undefined;
     pickerHovered = undefined;
     tip.hidden = true;
+    triedMoving("scroll");
     const c = cameraNow();
     const center = { x: 0, y: 0 };
     moveCamera(follow(unproject(center, c), center, to, c));
@@ -478,6 +483,7 @@ function pinch(e: WheelEvent) {
   if (Math.abs(pinchSum) < PINCH_STEP || e.timeStamp - lastStep < PINCH_GAP_MS) return;
   const out = pinchSum > 0;
   pinchSum = 0;
+  triedMoving("pinch");
   lastStep = e.timeStamp;
   if (out) stepOut();
   else stepIn(e.offsetX, e.offsetY);
@@ -518,6 +524,11 @@ function back() {
 window.addEventListener("keydown", (e) => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
   if (e.key === "t") tuningPanel.hidden = !tuningPanel.hidden;
+  if (e.key === "?") toggleHelp();
+  if (e.key === "Escape" && !help.hidden) {
+    help.hidden = true;
+    return;
+  }
   if (fade) return;
   if (scene === "picker") {
     if (e.key === "Escape" && place) enterPlace(place);
@@ -571,6 +582,7 @@ const tuningPanel = createTuningPanel(document.getElementById("tuning")!, (key) 
 function resize() {
   map.resize();
   picker.resize(map.cx, map.cy, map.R);
+  if (waiting) map.drawMessage(waiting.title, waiting.detail);
   redraw();
 }
 window.addEventListener("resize", resize);
@@ -581,12 +593,55 @@ window.addEventListener("drop", async (e) => {
   if (file) load(JSON.parse(await file.text()));
 });
 
+// First-run hint: shown until the person has tried a few ways of moving
+// around (or dismisses it), then never again. The full list is behind "?".
+const hint = document.getElementById("hint")!;
+const help = document.getElementById("help")!;
+const tried = new Set<string>();
+const HINT_KEY = "heft-hint-done";
+if (!localStorage.getItem(HINT_KEY)) hint.hidden = false;
+function triedMoving(how: string) {
+  if (hint.hidden) return;
+  tried.add(how);
+  if (tried.size >= 2) dismissHint();
+}
+function dismissHint() {
+  hint.hidden = true;
+  localStorage.setItem(HINT_KEY, "1");
+}
+document.getElementById("hint-close")!.onclick = dismissHint;
+function toggleHelp() {
+  help.hidden = !help.hidden;
+  // Someone who found the full list doesn't need the hint any more.
+  if (!help.hidden) dismissHint();
+}
+document.getElementById("help-button")!.onclick = toggleHelp;
+
+/** Until there's a map, the disc shows what's happening. */
+let waiting: { title: string; detail: string } | undefined;
+function showWaiting(title: string, detail: string) {
+  waiting = { title, detail };
+  map.drawMessage(title, detail);
+}
+
 resize();
 const source = live ? "/api/scan?path=~" : `/${params.get("data") ?? "fixture.json"}`;
-if (live) pathBar.textContent = "Scanning your home folder…";
+const started = performance.now();
+let ticker: ReturnType<typeof setInterval> | undefined;
+if (live) {
+  // A home folder takes a few seconds; count them so it's clearly working.
+  const tick = () => showWaiting("Home", `Scanning… ${Math.round((performance.now() - started) / 1000)} s`);
+  tick();
+  ticker = setInterval(tick, 500);
+}
 fetch(source)
   .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
-  .then(load)
+  .then((doc: ScanDocument) => {
+    waiting = undefined;
+    load(doc);
+  })
   .catch(() => {
-    statsBar.textContent = live ? "Scanning failed; see the dev server output." : `No ${source}; run \`npm run fixture\` or drop a scan.`;
-  });
+    if (live) showWaiting("Couldn't scan Home", "See the dev server's output");
+    else showWaiting("No data", `Run npm run fixture, or drop a scan here`);
+  })
+  .finally(() => clearInterval(ticker));

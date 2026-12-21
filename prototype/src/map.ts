@@ -9,7 +9,6 @@ import { type TreeNode, kidsOf, locate, placeKids } from "./layout";
 import { theme } from "./theme";
 import { tuning } from "./tuning";
 
-const FONT = "system-ui, sans-serif";
 
 interface Cell {
   node: TreeNode;
@@ -191,6 +190,35 @@ export class MapView {
     return cells.length;
   }
 
+  /**
+   * Before there's a map: the root disc alone, where the map's root will
+   * appear, with a message in it (scanning, or what went wrong).
+   */
+  drawMessage(title: string, detail: string): void {
+    const { ctx, cx, cy, R } = this;
+    ctx.clearRect(0, 0, this.width, this.height);
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, 2 * Math.PI);
+    ctx.fillStyle = theme.disk;
+    ctx.fill();
+    ctx.strokeStyle = theme.rim;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    const r = Math.tanh(tuning.rootRadius / 2) * R;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, 2 * Math.PI);
+    ctx.fillStyle = theme.root;
+    ctx.fill();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = theme.text;
+    ctx.font = `600 16px ${theme.font}`;
+    ctx.fillText(this.fit(title, 1.7 * r, ctx.font), cx, cy - 10);
+    ctx.fillStyle = theme.textMuted;
+    ctx.font = `400 12px ${theme.font}`;
+    ctx.fillText(this.fit(detail, 1.7 * r, ctx.font), cx, cy + 12);
+  }
+
   /** A cell's outline as screen points, sampled densely enough to look smooth. */
   private polygon(node: TreeNode, projector: Projector): Cell {
     const pts: number[] = [];
@@ -240,11 +268,13 @@ export class MapView {
     const near = 1 - (z.x * z.x + z.y * z.y);
     const size = Math.round(11 + 5 * Math.min(1, near));
     if (deep < size * 1.3 || across < 30) return;
-    const font = `${node.parent ? 500 : 600} ${size}px ${FONT}`;
+    const font = `${node.parent ? 500 : 600} ${size}px ${theme.font}`;
     const full = node.parent ? node.n : (this.rootName ?? node.n);
     const name = this.fit(full, Math.min(across, 260) * 0.85, font);
     if (name.length < 3 && name !== full) return;
     const twoLines = deep > 2.8 * size;
+    // A root with nothing in it says so, rather than leaving an unexplained disc.
+    const empty = !node.parent && !node.c?.length;
     const x = cx + z.x * R;
     const y = cy + z.y * R;
     ctx.textAlign = "center";
@@ -254,9 +284,14 @@ export class MapView {
     ctx.fillText(name, x, twoLines ? y - size * 0.55 : y);
     if (twoLines) {
       ctx.globalAlpha = 0.8;
-      ctx.font = `400 ${size - 1}px ${FONT}`;
+      ctx.font = `400 ${size - 1}px ${theme.font}`;
       ctx.fillText(formatBytes(node.s), x, y + size * 0.65);
       ctx.globalAlpha = 1;
+    }
+    if (empty) {
+      ctx.fillStyle = theme.textMuted;
+      ctx.font = `400 ${size - 2}px ${theme.font}`;
+      ctx.fillText("Nothing in here", x, y + size * (twoLines ? 2 : 1.2));
     }
   }
 

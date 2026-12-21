@@ -27,7 +27,6 @@ export interface Place {
   at: Polar;
 }
 
-const FONT = "system-ui, sans-serif";
 /** How far the usage ring reaches beyond the disc (hyperbolic units). */
 const RING = 0.4;
 
@@ -86,7 +85,7 @@ export class PickerView {
       ctx.fillStyle = theme.textMuted;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.font = `500 ${Math.round(hubSize)}px ${FONT}`;
+      ctx.font = `500 ${Math.round(hubSize)}px ${theme.font}`;
       ctx.fillText("This computer", hx, hy);
     }
 
@@ -180,10 +179,10 @@ export class PickerView {
     else if (place.status === "unavailable") notes.push(place.problem ?? "Unavailable", "Unavailable");
     else if (place.total) notes.push(`of ${formatBytes(total)} · ${formatBytes(total - used)} free`, `${formatBytes(total - used)} free`);
     const lines: [string[], string, string][] = [
-      [[place.name], `600 ${Math.round(size)}px ${FONT}`, theme.text],
-      [[formatBytes(used)], `400 ${Math.round(size * 1.3)}px ${FONT}`, theme.text],
+      [[place.name], `600 ${Math.round(size)}px ${theme.font}`, theme.text],
+      [[formatBytes(used)], `400 ${Math.round(size * 1.3)}px ${theme.font}`, theme.text],
     ];
-    if (notes.length && size >= 9) lines.push([notes, `400 ${Math.round(size * 0.8)}px ${FONT}`, theme.textMuted]);
+    if (notes.length && size >= 9) lines.push([notes, `400 ${Math.round(size * 0.8)}px ${theme.font}`, theme.textMuted]);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const step = size * 1.25;

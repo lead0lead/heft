@@ -37,6 +37,7 @@ function update(): void {
     choice === "light" ? LIGHT : choice === "dark" ? DARK : choice === "custom" && custom ? custom : systemDark.matches ? DARK : LIGHT;
   const root = document.documentElement.style;
   root.setProperty("color-scheme", theme.dark ? "dark" : "light");
+  root.setProperty("--font", theme.font);
   for (const [k, v] of Object.entries(theme)) {
     if (typeof v === "string" && v.startsWith("#")) root.setProperty(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v);
   }

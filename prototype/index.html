@@ -10,7 +10,7 @@
         margin: 0;
         height: 100%;
         background: var(--background);
-        font: 13px system-ui, sans-serif;
+        font: 13px var(--font);
         color: var(--text);
       }
       canvas {
@@ -70,12 +70,6 @@
       }
       #tip strong {
         font-weight: 600;
-      }
-      #drop {
-        position: fixed;
-        bottom: 10px;
-        left: 16px;
-        color: var(--text-muted);
       }
       #tuning {
         position: fixed;
@@ -173,6 +167,71 @@
         text-align: right;
         font-variant-numeric: tabular-nums;
       }
+      #hint {
+        position: fixed;
+        left: 50%;
+        bottom: 18px;
+        transform: translateX(-50%);
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding: 8px 10px 8px 14px;
+        background: var(--text);
+        color: var(--disk);
+        border-radius: 8px;
+        max-width: calc(100% - 120px);
+      }
+      #hint[hidden],
+      #help[hidden] {
+        display: none;
+      }
+      #hint button,
+      #help-button {
+        font: inherit;
+        cursor: pointer;
+        border-radius: 6px;
+      }
+      #hint button {
+        white-space: nowrap;
+        color: var(--text);
+        background: var(--disk);
+        border: 0;
+        padding: 3px 10px;
+      }
+      #help-button {
+        position: fixed;
+        left: 16px;
+        bottom: 14px;
+        width: 28px;
+        height: 28px;
+        color: var(--text-muted);
+        background: var(--disk);
+        border: 1px solid var(--rim);
+        font-weight: 600;
+      }
+      #help {
+        position: fixed;
+        left: 16px;
+        bottom: 52px;
+        padding: 12px 14px;
+        background: var(--disk);
+        border: 1px solid var(--rim);
+        border-radius: 8px;
+        font-size: 12px;
+      }
+      #help dl {
+        display: grid;
+        grid-template-columns: auto auto;
+        gap: 4px 16px;
+        margin: 8px 0 0;
+      }
+      #help dt {
+        font-weight: 500;
+      }
+      #help dd {
+        margin: 0;
+        color: var(--text-muted);
+      }
     </style>
   </head>
   <body>
@@ -182,7 +241,25 @@
     <div id="tip" hidden></div>
     <div id="tuning" hidden></div>
     <div id="breakdown"></div>
-    <div id="drop">Drag or scroll to move, throw to glide, click a cell to go there. Pinch, Ctrl+wheel or +/−: in and out a level. Backspace: up (at the root: all disks). Home: back to the root. Alt+Left: back. T: tuning.</div>
+    <div id="hint" hidden>
+      <span>Drag or scroll to explore. Click a folder to go there. Pinch to step in and out.</span>
+      <button id="hint-close">Got it</button>
+    </div>
+    <button id="help-button" title="Gestures and keys (?)">?</button>
+    <div id="help" hidden>
+      <strong>Getting around</strong>
+      <dl>
+        <dt>Drag, or two-finger scroll</dt><dd>Move around the map</dd>
+        <dt>Throw</dt><dd>Keep gliding</dd>
+        <dt>Click</dt><dd>Go to that folder or file</dd>
+        <dt>Pinch, Ctrl+wheel, + and −</dt><dd>One level in or out</dd>
+        <dt>Backspace or ↑</dt><dd>Up to the parent; at the top, all disks</dd>
+        <dt>The name at the top left</dt><dd>All disks</dd>
+        <dt>Home</dt><dd>Back to the top of this disk</dd>
+        <dt>Alt+←, mouse back button</dt><dd>Back</dd>
+        <dt>T</dt><dd>Tuning and theme</dd>
+      </dl>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

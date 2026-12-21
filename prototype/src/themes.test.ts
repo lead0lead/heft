@@ -49,7 +49,7 @@ describe("theme file", () => {
     expect(toml).toContain('name = "heft light"');
     expect(toml).toContain('text_muted = "#6b6b75"');
     expect(toml).toContain("folder_tint = 0.2");
-    expect(toml).toMatch(/\[categories\]\nvideo = "#a1183f"/);
+    expect(toml).toMatch(/\[categories\]\nvideo = "#9d1135"/);
   });
 });
 
