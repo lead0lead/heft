@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
@@ -148,6 +148,9 @@ pub struct App {
     saved: bool,
     /// The desktop's accent color as 0x1rrggbb, or 0 for none.
     accent: Arc<AtomicU32>,
+    /// The desktop asks for less motion: glides and fades become cuts, and
+    /// a throw stops where it's let go.
+    reduced_motion: Arc<AtomicBool>,
     /// The panel's content height last frame, to center it vertically.
     panel_height: f32,
     /// The path bar's text while it's being edited.
@@ -234,9 +237,11 @@ impl App {
         watch_theme(themes.0.clone(), cc.egui_ctx.clone());
         let scheme = Arc::new(AtomicU8::new(scheme_code(desktop::prefers_dark())));
         let accent = Arc::new(AtomicU32::new(accent_code(desktop::accent_color())));
+        let reduced_motion = Arc::new(AtomicBool::new(desktop::reduced_motion()));
         watch_desktop(
             Arc::clone(&scheme),
             Arc::clone(&accent),
+            Arc::clone(&reduced_motion),
             cc.egui_ctx.clone(),
         );
         let drives = match &saved {
@@ -274,6 +279,7 @@ impl App {
             applied_scheme: u8::MAX,
             saved: false,
             accent,
+            reduced_motion: Arc::clone(&reduced_motion),
             panel_height: 0.0,
             typing: None,
             pending: None,
@@ -764,7 +770,11 @@ impl App {
             from,
             to: project(target, from),
             start: now,
-            duration: (GLIDE_BASE + GLIDE_PER_UNIT * units).min(GLIDE_MAX),
+            duration: if self.still() {
+                0.0
+            } else {
+                (GLIDE_BASE + GLIDE_PER_UNIT * units).min(GLIDE_MAX)
+            },
             then,
             aim: None,
         });
@@ -781,6 +791,11 @@ impl App {
         if let Some(g) = &mut self.glide {
             g.aim = Some(aim);
         }
+    }
+
+    /// Whether to keep the view still: the desktop asked for less motion.
+    fn still(&self) -> bool {
+        self.reduced_motion.load(Ordering::Relaxed)
     }
 
     /// The place the picker's panel describes: under the pointer, or in the middle.
@@ -1450,7 +1465,11 @@ impl App {
         let (now, dt) = ui.input(|i| (i.time, (i.stable_dt as f64).min(0.05)));
         let mut map_alpha = if self.view == View::Map { 1.0 } else { 0.0 };
         if let Some(f) = &self.fade {
-            let t = ((now - f.start) / FADE).min(1.0);
+            let t = if self.still() {
+                1.0
+            } else {
+                ((now - f.start) / FADE).min(1.0)
+            };
             map_alpha = f.from + (f.to - f.from) * ease_in_out(t) as f32;
             if t >= 1.0 {
                 let into_map = f.to > 0.5;
@@ -1471,7 +1490,11 @@ impl App {
         }
 
         if let Some(g) = &self.glide {
-            let t = ((now - g.start) / g.duration).min(1.0);
+            let t = if g.duration > 0.0 {
+                ((now - g.start) / g.duration).min(1.0)
+            } else {
+                1.0
+            };
             let c = unproject(towards(g.to, ease_in_out(t)), g.from);
             self.move_camera(c);
             if t >= 1.0
@@ -1830,7 +1853,7 @@ impl App {
             // "put it here", not "throw it".
             let v = ui.input(|i| i.pointer.velocity());
             let disk_v = Disk::new((v.x / screen.r) as f64, (v.y / screen.r) as f64);
-            if disk_v.norm() > 0.25 {
+            if disk_v.norm() > 0.25 && !self.still() {
                 self.fling = Some(disk_v);
             }
         }
@@ -2330,14 +2353,21 @@ fn accent_code(accent: Option<[u8; 3]>) -> u32 {
 
 /// Follows the desktop's light/dark setting and accent color while heft
 /// runs. A plain poll: two small D-Bus calls every few seconds.
-fn watch_desktop(scheme: Arc<AtomicU8>, accent: Arc<AtomicU32>, ctx: egui::Context) {
+fn watch_desktop(
+    scheme: Arc<AtomicU8>,
+    accent: Arc<AtomicU32>,
+    reduced_motion: Arc<AtomicBool>,
+    ctx: egui::Context,
+) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3));
             let now = scheme_code(desktop::prefers_dark());
-            let changed = scheme.swap(now, Ordering::Relaxed) != now;
+            let mut changed = scheme.swap(now, Ordering::Relaxed) != now;
             let now = accent_code(desktop::accent_color());
-            if accent.swap(now, Ordering::Relaxed) != now || changed {
+            changed |= accent.swap(now, Ordering::Relaxed) != now;
+            reduced_motion.store(desktop::reduced_motion(), Ordering::Relaxed);
+            if changed {
                 ctx.request_repaint();
             }
         }

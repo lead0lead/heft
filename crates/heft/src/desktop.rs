@@ -126,9 +126,9 @@ pub fn file_uri(path: &Path) -> String {
     uri
 }
 
-/// Whether the desktop prefers dark, from the portal's appearance setting:
-/// 1 is dark, 2 light, 0 no preference (None, as when there's no portal).
-pub fn prefers_dark() -> Option<bool> {
+/// One of the desktop's settings through the portal, as busctl prints it
+/// ("v u 1"), or None when there's no portal or no such setting.
+fn portal_setting(namespace: &str, key: &str) -> Option<String> {
     let output = Command::new("busctl")
         .args([
             "--user",
@@ -138,14 +138,22 @@ pub fn prefers_dark() -> Option<bool> {
             "org.freedesktop.portal.Settings",
             "ReadOne",
             "ss",
-            "org.freedesktop.appearance",
-            "color-scheme",
+            namespace,
+            key,
         ])
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    // The reply looks like "v u 1".
-    match String::from_utf8_lossy(&output.stdout)
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Whether the desktop prefers dark, from the portal's appearance setting:
+/// 1 is dark, 2 light, 0 no preference (None, as when there's no portal).
+pub fn prefers_dark() -> Option<bool> {
+    match portal_setting("org.freedesktop.appearance", "color-scheme")?
         .split_whitespace()
         .last()?
     {
@@ -158,22 +166,22 @@ pub fn prefers_dark() -> Option<bool> {
 /// The desktop's accent color, from the portal's appearance setting, which
 /// gives it as three fractions; any outside 0 to 1 means there's none.
 pub fn accent_color() -> Option<[u8; 3]> {
-    let output = Command::new("busctl")
-        .args([
-            "--user",
-            "call",
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings",
-            "ReadOne",
-            "ss",
-            "org.freedesktop.appearance",
-            "accent-color",
-        ])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    parse_accent(&String::from_utf8_lossy(&output.stdout))
+    parse_accent(&portal_setting(
+        "org.freedesktop.appearance",
+        "accent-color",
+    )?)
+}
+
+/// Whether the desktop has animations turned off: GNOME's (and COSMIC's)
+/// enable-animations, or KDE's animation speed at instant. There's no
+/// shared appearance setting for it yet.
+pub fn reduced_motion() -> bool {
+    if let Some(reply) = portal_setting("org.gnome.desktop.interface", "enable-animations") {
+        return reply.split_whitespace().last() == Some("false");
+    }
+    portal_setting("org.kde.kdeglobals.KDE", "AnimationDurationFactor")
+        .and_then(|reply| reply.split_whitespace().last()?.parse::<f64>().ok())
+        .is_some_and(|factor| factor == 0.0)
 }
 
 /// The reply looks like "v (ddd) 0.905882 0.611765 0.996078".
