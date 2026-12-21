@@ -1,0 +1,96 @@
+name: Release
+
+# A tag vX.Y.Z on main builds the Linux release archive
+# (heft-X.Y.Z-linux-x86_64.tar.gz: heft, heft-scan, install script, man
+# page, desktop entry, icons, licenses) and attaches it with its checksum
+# to a GitHub release, with that version's section of CHANGELOG.md as
+# notes. The tag must match the version in Cargo.toml. Run by hand
+# (Actions, Release, Run workflow) to build the archive as an artifact
+# without a release.
+#
+# The build runs in Debian 12, so the binaries need glibc 2.36 at most and
+# run on Debian 12, Ubuntu 22.10, Fedora 37 and newer.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  MAX_GLIBC: "2.36"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:12
+    steps:
+      - name: Install build deps
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates \
+            pkg-config curl git binutils libxkbcommon-dev libwayland-dev libx11-dev \
+            libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - uses: actions/checkout@v4
+      - name: Trust the checkout (container user differs)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace
+      - name: Build
+        run: cargo build --profile dist -p heft -p heft-scan
+      - name: glibc the binaries need
+        run: |
+          for binary in target/dist/heft target/dist/heft-scan; do
+            needed=$(objdump -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+            echo "$binary needs glibc $needed"
+            if [ "$(printf '%s\n%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]; then
+              echo "::error::$binary needs glibc $needed, more than $MAX_GLIBC"
+              exit 1
+            fi
+          done
+      - name: Pack
+        run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) scripts/package.sh target/dist dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heft-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # The release notes are this version's section of CHANGELOG.md.
+      - name: Release notes from the changelog
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" 'index($0, "## [" v "]") == 1 {p=1; next} p && /^## /{exit} p' \
+            CHANGELOG.md | sed '/./,$!d' > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "heft $GITHUB_REF_NAME" --notes-file notes.md
