@@ -2,7 +2,7 @@ import { type Breakdown, CATEGORIES, breakdown, dominant } from "./categories";
 import { colorOf } from "./colors";
 import { formatBytes } from "./format";
 import { type Disk, ORIGIN, type Polar, distance, follow, project, towards, unproject } from "./hyper";
-import { type ScanDocument, type TreeNode, anchorOf, clearLayout, locate, pathTo, placeRoot } from "./layout";
+import { type ScanDocument, type TreeNode, anchorOf, clearLayout, kidsOf, locate, pathTo, placeRoot } from "./layout";
 import { MapView } from "./map";
 import { type Place, PickerView, arrange } from "./picker";
 import { onThemeChange } from "./theme";
@@ -409,8 +409,10 @@ canvas.addEventListener("pointerup", (e) => {
   drag = undefined;
   canvas.style.cursor = "default";
   if (ended.moved) {
-    // A pause before letting go means "put it here", not "throw it".
-    const recent = e.timeStamp - ended.lastTime < 60;
+    // A pause before letting go means "put it here", not "throw it". Touchpad
+    // drags often stall briefly before the release, so the pause has to be
+    // longer than that.
+    const recent = e.timeStamp - ended.lastTime < 120;
     if (tuning.fling && recent && Math.hypot(ended.velocity.x, ended.velocity.y) * 16.7 > 0.003) {
       fling = ended.velocity;
       redraw();
@@ -425,6 +427,80 @@ canvas.addEventListener("pointerup", (e) => {
   const hit = map.hitTest(root, camera, e.offsetX, e.offsetY);
   if (hit) goTo(hit);
 });
+
+// Two-finger scrolling on a touchpad arrives as wheel events: it pans the
+// map the way the fingers move. A mouse wheel pans too (vertically, or
+// sideways with Shift). Measured from the center, not the pointer, so the
+// speed doesn't depend on where the pointer happens to be: near the rim a
+// pixel is a long way in hyperbolic terms.
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    if (!root || fade) return;
+    if (e.ctrlKey) {
+      pinch(e);
+      return;
+    }
+    const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? map.R : 1;
+    let dx = e.deltaX * px;
+    let dy = e.deltaY * px;
+    if (e.shiftKey && dx === 0) [dx, dy] = [dy, 0];
+    const to = { x: -dx / map.R, y: -dy / map.R };
+    if (!inside(to)) return;
+    glide = undefined;
+    fling = undefined;
+    hovered = undefined;
+    pickerHovered = undefined;
+    tip.hidden = true;
+    const c = cameraNow();
+    const center = { x: 0, y: 0 };
+    moveCamera(follow(unproject(center, c), center, to, c));
+  },
+  { passive: false },
+);
+
+// Pinching (or Ctrl+wheel with a mouse) steps one level at a time: pinch
+// out to go into what's under the fingers, pinch in to go up to the parent,
+// and from the root out to the disk picker. A pinch sends a stream of small
+// events, so they're added up, and a step only fires once enough has
+// accumulated and the last step had a moment to start.
+const PINCH_STEP = 40;
+const PINCH_GAP_MS = 280;
+let pinchSum = 0;
+let pinchLast = 0;
+let lastStep = 0;
+
+function pinch(e: WheelEvent) {
+  if (e.timeStamp - pinchLast > 300) pinchSum = 0;
+  pinchLast = e.timeStamp;
+  pinchSum += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+  if (Math.abs(pinchSum) < PINCH_STEP || e.timeStamp - lastStep < PINCH_GAP_MS) return;
+  const out = pinchSum > 0;
+  pinchSum = 0;
+  lastStep = e.timeStamp;
+  if (out) stepOut();
+  else stepIn(e.offsetX, e.offsetY);
+}
+
+function stepOut() {
+  if (scene !== "map" || !current) return;
+  if (current.parent) goTo(current.parent);
+  else openPicker();
+}
+
+/** Into the cell under the pointer, or else the largest thing here. */
+function stepIn(x: number, y: number) {
+  if (scene === "picker") {
+    const hit = picker.hitTest(places, pickerCamera, x, y);
+    if (hit) enterPlace(hit);
+    return;
+  }
+  if (!root || !current) return;
+  const hit = map.hitTest(root, camera, x, y);
+  const target = hit && hit !== current ? hit : kidsOf(current)[0];
+  if (target) goTo(target);
+}
 
 canvas.addEventListener("pointerleave", () => {
   if (drag) return;
@@ -446,6 +522,7 @@ window.addEventListener("keydown", (e) => {
   if (scene === "picker") {
     if (e.key === "Escape" && place) enterPlace(place);
     if (e.key === "Home") glideTo(ORIGIN);
+    if (e.key === "+" || e.key === "=") stepIn(map.cx, map.cy);
     return;
   }
   if (e.key === "Backspace" || e.key === "ArrowUp") {
@@ -454,6 +531,8 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.key === "ArrowLeft" && e.altKey) back();
   if (e.key === "Home" && root) goTo(root);
+  if (e.key === "-") stepOut();
+  if (e.key === "+" || e.key === "=") stepIn(map.cx, map.cy);
 });
 window.addEventListener("mouseup", (e) => {
   if (e.button === 3) back();
