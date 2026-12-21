@@ -1,6 +1,9 @@
 mod app;
+mod desktop;
 mod gpu;
+mod info;
 mod scene;
+mod style;
 mod theme;
 
 use std::path::PathBuf;

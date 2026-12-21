@@ -2,15 +2,20 @@
 //! happens on another thread; until it's done the root disc says so.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2, pos2, vec2};
 use heft_geom::hyper::{Disk, distance, follow, project, towards, unproject};
 use heft_geom::{Map, ORIGIN, Polar, Settings};
 
+use crate::desktop;
 use crate::gpu::{self, MapGpu, Outline};
+use crate::info::{self, Action};
 use crate::scene::{self, Screen};
+use crate::style;
 use crate::theme::Theme;
 
 /// Glide timing: a base, plus this much per hyperbolic unit travelled, up to a cap.
@@ -36,6 +41,8 @@ pub struct App {
     started: Instant,
     failed: Option<String>,
     map: Option<Map>,
+    /// The scanned folder, and what to call it ("Home").
+    root: PathBuf,
     place: String,
     camera: Polar,
     /// The cell under the crosshair.
@@ -49,14 +56,34 @@ pub struct App {
     pinch: f32,
     last_step: f64,
     frame_ms: f32,
+    /// The cell a right-click menu was opened for.
+    menu_node: Option<usize>,
+    /// A short message at the bottom, and when it goes away.
+    toast: Option<(String, f64)>,
+    /// Messages from actions running in the background.
+    notices: (Sender<String>, Receiver<String>),
+    /// The desktop's light or dark preference as last read (0 unknown, 1 dark, 2 light).
+    scheme: Arc<AtomicU8>,
+    applied_scheme: u8,
+    /// The panel's content height last frame, to center it vertically.
+    panel_height: f32,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, place: String) -> App {
         let gpu = cc.wgpu_render_state.as_ref().map(MapGpu::new);
+        style::load_fonts(&cc.egui_ctx);
+        cc.egui_ctx
+            .set_style_of(egui::Theme::Light, style::style(&Theme::light(), false));
+        cc.egui_ctx
+            .set_style_of(egui::Theme::Dark, style::style(&Theme::dark(), true));
+        let scheme = Arc::new(AtomicU8::new(scheme_code(desktop::prefers_dark())));
+        watch_scheme(Arc::clone(&scheme), cc.egui_ctx.clone());
         let (send, receive) = channel();
         let ctx = cc.egui_ctx.clone();
+        let scan_root = root.clone();
         std::thread::spawn(move || {
+            let root = scan_root;
             let result = heft_scan::scan(&root, heft_scan::Options::default())
                 .map(|tree| Map::from_scan(tree, Settings::default()))
                 .map_err(|e| format!("{}: {e}", root.display()));
@@ -69,6 +96,7 @@ impl App {
             started: Instant::now(),
             failed: None,
             map: None,
+            root,
             place,
             camera: ORIGIN,
             current: 0,
@@ -80,7 +108,53 @@ impl App {
             pinch: 0.0,
             last_step: 0.0,
             frame_ms: 0.0,
+            menu_node: None,
+            toast: None,
+            notices: channel(),
+            scheme,
+            applied_scheme: u8::MAX,
+            panel_height: 0.0,
         }
+    }
+
+    /// Where an entry is on disk: the scanned folder plus the names below it.
+    fn full_path(&self, node: usize) -> PathBuf {
+        let map = self.map.as_ref().unwrap();
+        let mut path = self.root.clone();
+        for &n in &map.path(node)[1..] {
+            path.push(&map.entries[n].name);
+        }
+        path
+    }
+
+    fn toast(&mut self, text: impl Into<String>, now: f64) {
+        self.toast = Some((text.into(), now + 4.0));
+    }
+
+    fn run(&mut self, action: Action, node: usize, ctx: &egui::Context, now: f64) {
+        let path = self.full_path(node);
+        if action == Action::CopyPath {
+            ctx.copy_text(path.display().to_string());
+            self.toast("Path copied", now);
+            return;
+        }
+        // Desktop calls can take a moment (D-Bus, starting a program), so
+        // they run off the UI thread and report back only if they fail.
+        let notices = self.notices.0.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match action {
+                Action::Open => desktop::open(&path),
+                Action::OpenWith => desktop::open_with(&path),
+                Action::ShowInFolder => desktop::show_in_folder(&path),
+                Action::Terminal => desktop::terminal(&path),
+                Action::CopyPath => Ok(()),
+            };
+            if let Err(e) = result {
+                let _ = notices.send(format!("Couldn't do that: {e}"));
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Moves the camera, without letting it drift off past the outermost cells.
@@ -145,13 +219,20 @@ impl eframe::App for App {
             }
         }
 
-        let dark = ui.ctx().system_theme() == Some(egui::Theme::Dark);
-        let theme = if dark { Theme::dark() } else { Theme::light() };
-        ui.ctx().set_visuals(if dark {
-            egui::Visuals::dark()
+        let scheme = self.scheme.load(Ordering::Relaxed);
+        if scheme != self.applied_scheme {
+            self.applied_scheme = scheme;
+            ui.ctx().set_theme(match scheme {
+                1 => egui::ThemePreference::Dark,
+                2 => egui::ThemePreference::Light,
+                _ => egui::ThemePreference::System,
+            });
+        }
+        let theme = if ui.ctx().theme() == egui::Theme::Dark {
+            Theme::dark()
         } else {
-            egui::Visuals::light()
-        });
+            Theme::light()
+        };
 
         egui::Panel::top("path")
             .frame(
@@ -160,19 +241,86 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(14, 10)),
             )
             .show(ui, |ui| self.path_bar(ui, &theme));
+        if self.map.is_some() {
+            egui::Panel::right("info")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(300.0)
+                .frame(egui::Frame::NONE.fill(theme.background))
+                .show(ui, |ui| {
+                    // Centered vertically beside the disk, as in the prototype,
+                    // using the height the content had last frame.
+                    let free = ui.available_height() - self.panel_height;
+                    ui.add_space((free / 2.0).max(16.0));
+                    let inner = egui::Frame::NONE
+                        .inner_margin(egui::Margin {
+                            left: 12,
+                            right: 24,
+                            top: 0,
+                            bottom: 12,
+                        })
+                        .show(ui, |ui| self.info_panel(ui, &theme));
+                    self.panel_height = inner.response.rect.height();
+                });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme.background))
             .show(ui, |ui| self.map_view(ui, frame, &theme));
+        self.show_toast(ui, &theme);
     }
 }
 
 impl App {
+    fn info_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let node = self.current;
+        let name = self.name_of(node);
+        let path = self.full_path(node).display().to_string();
+        let item = info::Item {
+            map: self.map.as_ref().unwrap(),
+            node,
+            name: &name,
+            root_name: &self.place,
+            path: &path,
+        };
+        if let Some(action) = info::panel(ui, &item, theme) {
+            let now = ui.input(|i| i.time);
+            self.run(action, node, ui.ctx(), now);
+        }
+    }
+
+    fn show_toast(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let now = ui.input(|i| i.time);
+        while let Ok(text) = self.notices.1.try_recv() {
+            self.toast(text, now);
+        }
+        let Some((text, until)) = &self.toast else {
+            return;
+        };
+        if now > *until {
+            self.toast = None;
+            return;
+        }
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -18.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(theme.text)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(14, 9))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(text).color(theme.disk))
+                    });
+            });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
+    }
+
     fn path_bar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let now = ui.input(|i| i.time);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let Some(map) = &self.map else {
-                ui.label(egui::RichText::new(&self.place).strong());
+                ui.label(egui::RichText::new(&self.place).font(style::bold(13.0)));
                 return;
             };
             let path = map.path(self.current);
@@ -187,7 +335,11 @@ impl App {
                     map.entries[node].name.clone()
                 };
                 let text = egui::RichText::new(name).color(theme.text);
-                let text = if k == 0 { text.strong() } else { text };
+                let text = if k == 0 {
+                    text.font(style::bold(13.0))
+                } else {
+                    text
+                };
                 if node == self.current {
                     ui.label(text);
                 } else if ui.link(text).clicked() {
@@ -236,6 +388,7 @@ impl App {
 
         let (now, dt) = ui.input(|i| (i.time, (i.stable_dt as f64).min(0.05)));
         self.handle_input(ui, &response, points, now);
+        self.hover_and_menu(&response, points, theme, now);
 
         if let Some(g) = &self.glide {
             let t = ((now - g.start) / g.duration).min(1.0);
@@ -338,6 +491,77 @@ impl App {
         painter.line_segment([center - vec2(6.0, 0.0), center + vec2(6.0, 0.0)], stroke);
         painter.line_segment([center - vec2(0.0, 6.0), center + vec2(0.0, 6.0)], stroke);
         self.frame_ms = 0.9 * self.frame_ms + 0.1 * started.elapsed().as_secs_f32() * 1000.0;
+    }
+
+    /// The hover details and the right-click menu, for the cell under the pointer.
+    fn hover_and_menu(
+        &mut self,
+        response: &egui::Response,
+        screen: Screen,
+        theme: &Theme,
+        now: f64,
+    ) {
+        if response.secondary_clicked() {
+            self.menu_node = response
+                .interact_pointer_pos()
+                .and_then(|p| self.hit(screen, p));
+        }
+        let mut chosen = None;
+        if let Some(node) = self.menu_node {
+            let kind = self.map.as_ref().unwrap().entries[node].kind;
+            let title = self.name_of(node);
+            response.context_menu(|ui| {
+                ui.label(egui::RichText::new(&title).color(theme.text_muted));
+                ui.separator();
+                for &action in Action::for_entry(kind) {
+                    if ui.button(action.label()).clicked() {
+                        chosen = Some(action);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if let (Some(action), Some(node)) = (chosen, self.menu_node) {
+            self.run(action, node, &response.ctx, now);
+        }
+
+        let busy = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
+        if busy || response.context_menu_opened() {
+            return;
+        }
+        if let Some(node) = self.hovered {
+            let map = self.map.as_ref().unwrap();
+            let e = &map.entries[node];
+            let name = self.name_of(node);
+            let mut lines = vec![format_bytes(e.size)];
+            if let Some(p) = map.parent(node)
+                && map.entries[p].size > 0
+            {
+                lines[0] += &format!(
+                    " · {} of {}",
+                    info::percent(e.size as f64 / map.entries[p].size as f64),
+                    self.name_of(p)
+                );
+            }
+            if e.kind == heft_scan::Kind::Dir {
+                lines.push(format!("{} files", info::group_digits(e.files)));
+                let (category, share) = map.dominant(node);
+                if e.size > 0 {
+                    let label = category.label().to_lowercase();
+                    lines.push(if share > 0.95 {
+                        format!("All {label}")
+                    } else {
+                        format!("Mostly {label} ({})", info::percent(share))
+                    });
+                }
+            }
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.label(egui::RichText::new(name).font(style::bold(13.0)));
+                for line in lines {
+                    ui.label(line);
+                }
+            });
+        }
     }
 
     /// The cell drawn at a screen point, if any (past the outermost cells there's none).
@@ -531,4 +755,26 @@ pub fn format_bytes(n: u64) -> String {
     } else {
         format!("{} {}", v.round(), units[i])
     }
+}
+
+fn scheme_code(dark: Option<bool>) -> u8 {
+    match dark {
+        Some(true) => 1,
+        Some(false) => 2,
+        None => 0,
+    }
+}
+
+/// Follows the desktop's light/dark setting while heft runs. A plain poll:
+/// it's one small D-Bus call every few seconds.
+fn watch_scheme(scheme: Arc<AtomicU8>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let now = scheme_code(desktop::prefers_dark());
+            if scheme.swap(now, Ordering::Relaxed) != now {
+                ctx.request_repaint();
+            }
+        }
+    });
 }
