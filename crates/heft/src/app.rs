@@ -104,6 +104,8 @@ type Finished = (usize, Edited);
 
 pub struct App {
     gpu: Option<MapGpu>,
+    /// Whether vello has drawn once yet (see `MapGpu::warm_up`).
+    warmed_up: bool,
     started: Instant,
     /// Home and the disks; each keeps its map once scanned.
     places: Vec<Place>,
@@ -174,6 +176,7 @@ impl App {
         let (places, here) = picker::places(&root, &name, heft_scan::list_disks());
         let mut app = App {
             gpu,
+            warmed_up: false,
             started: Instant::now(),
             places,
             here,
@@ -279,8 +282,8 @@ impl App {
                     self.places[i].state = State::Idle;
                 }
                 if i == self.here && self.view == View::Map {
-                    match before {
-                        Some(before) => self.carry(&before, &map, now),
+                    match &before {
+                        Some(before) => self.carry(before, &map, now),
                         None => {
                             self.set_camera(ORIGIN);
                             self.settle(now);
@@ -294,6 +297,7 @@ impl App {
                     // Only opened if nobody has moved away meanwhile.
                     self.show(i, now);
                 }
+                drop_later(before);
             }
             Err(e) => self.places[i].state = State::Failed(e),
         }
@@ -584,7 +588,7 @@ impl App {
                 } else {
                     map.anchor(target)
                 };
-                self.places[place].map = Some(Arc::from(map));
+                drop_later(self.places[place].map.replace(Arc::from(map)));
                 if place == self.here {
                     self.glide = None;
                     self.fling = None;
@@ -1202,7 +1206,17 @@ impl App {
             r: radius * ppp,
         };
 
-        if self.view == View::Map && self.map().is_none() {
+        if self.view == View::Map && (self.map().is_none() || !self.warmed_up) {
+            // The window is up with the waiting disc by the second frame,
+            // so vello's slow first draw goes there, not on the map's
+            // first frame. (On another thread it races wgpu's surface setup.)
+            if ui.ctx().cumulative_frame_nr() > 0 && !self.warmed_up {
+                if let (Some(gpu), Some(rs)) = (&mut self.gpu, frame.wgpu_render_state()) {
+                    gpu.warm_up(rs);
+                }
+                self.warmed_up = true;
+                ui.ctx().request_repaint();
+            }
             self.waiting(ui, points, theme);
             return;
         }
@@ -1967,6 +1981,14 @@ fn place_button(ui: &mut egui::Ui, name: &str, theme: &Theme) -> egui::Response 
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Frees a map on another thread: a big one takes over 100 ms to free,
+/// which would hold up a frame.
+fn drop_later(map: Option<Arc<Map>>) {
+    if let Some(map) = map {
+        std::thread::spawn(move || drop(map));
+    }
 }
 
 fn ease_in_out(t: f64) -> f64 {

@@ -83,6 +83,45 @@ impl MapGpu {
         }
     }
 
+    /// Draws one small shape off screen. The GPU driver builds vello's
+    /// pipelines on first use, which takes 150 to 200 ms; done here, on a
+    /// background thread, it doesn't hold up the first frame of the map.
+    pub fn warm_up(&mut self, rs: &egui_wgpu::RenderState) {
+        let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("heft warm-up"),
+            size: wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.scene.reset();
+        let shape = Circle::new((8.0, 8.0), 6.0);
+        self.scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            Color::from_rgba8(0, 0, 0, 255),
+            None,
+            &shape,
+        );
+        let params = RenderParams {
+            base_color: Color::from_rgba8(255, 255, 255, 255),
+            width: 16,
+            height: 16,
+            antialiasing_method: AaConfig::Area,
+        };
+        let _ = self
+            .renderer
+            .render_to_texture(&rs.device, &rs.queue, &self.scene, &view, &params);
+    }
+
     /// Renders the frame and returns the texture egui should show.
     pub fn render(&mut self, rs: &egui_wgpu::RenderState, frame: &Frame) -> egui::TextureId {
         let scene = &mut self.scene;
