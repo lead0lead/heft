@@ -1,0 +1,13 @@
+[package]
+name = "heft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+heft-scan.workspace = true
+heft-geom.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "accesskit"] }
+vello = "0.12"
