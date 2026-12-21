@@ -10,9 +10,12 @@ crates/
 ├── heft-scan      walks a folder tree; the heft-scan command
 ├── heft-geom      the hyperbolic geometry and the map layout; no UI
 ├── heft           the eframe/egui app: window, input, drawing
-└── heft-fixture   a made-up home folder for tests, screenshots and the prototype
-prototype/         the browser prototype (TypeScript), where the design was worked out
+└── heft-fixture   a made-up home folder for tests and screenshots
 ```
+
+The design (the map, its geometry, the interaction and the colors) was
+worked out first in a browser prototype, which isn't part of this
+repository; the native app follows it.
 
 - **heft-scan** scans folders in parallel (rayon), records disk
   usage (`st_blocks`) and apparent size, counts hard links once, and

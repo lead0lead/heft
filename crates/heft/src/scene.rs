@@ -1,7 +1,7 @@
 //! Works out what of the map is visible from the camera: each cell near
 //! enough to see, as an outline on screen with its color, and the labels
-//! that fit. The same culling as the prototype's map.ts: whole subtrees are
-//! skipped once they're too far away, too thin, or out of angle.
+//! that fit. Whole subtrees are skipped once they're too far away, too
+//! thin, or out of angle.
 
 use std::f64::consts::TAU;
 
@@ -197,7 +197,7 @@ fn add_cell(
 }
 
 /// Folders are tinted by what they mostly hold: strongly if it's nearly all
-/// one kind, faintly if it's a mix (in five steps, as in the prototype).
+/// one kind, faintly if it's a mix (in five steps).
 fn color(map: &Map, i: usize, theme: &Theme) -> Color32 {
     let e = &map.entries[i];
     if e.mount_point {

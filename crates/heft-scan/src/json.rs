@@ -1,5 +1,5 @@
-//! JSON output for the browser prototype, and for opening a saved scan in
-//! the app.
+//! Scans as JSON: what heft-scan writes, and what heft opens as a saved
+//! scan.
 //!
 //! Keys are one letter because a home folder can have millions of entries:
 //! `n` name, `k` kind (`d`, `f`, `l` symlink, `o` other), `s` disk bytes,

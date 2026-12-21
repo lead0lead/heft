@@ -1,6 +1,6 @@
 //! egui's look, made from heft's themes: the system's own fonts, and
 //! widgets, popups and panels in the theme's colors, so the frame around the
-//! map matches the prototype rather than egui's defaults.
+//! map is heft's rather than egui's defaults.
 
 use std::process::Command;
 use std::sync::Arc;
@@ -125,7 +125,7 @@ pub fn style(theme: &Theme) -> Style {
     w.noninteractive.bg_stroke = Stroke::new(1.0, theme.rim);
     w.noninteractive.fg_stroke = Stroke::new(1.0, theme.text);
     w.noninteractive.corner_radius = radius;
-    // Buttons: outlined on the disk color, as in the prototype; the outline
+    // Buttons: outlined on the disk color; the outline
     // darkens on hover.
     w.inactive.weak_bg_fill = theme.disk;
     w.inactive.bg_fill = theme.disk;

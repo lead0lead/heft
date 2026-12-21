@@ -1,11 +1,15 @@
-//! Colors, the same slots and defaults as the prototype's themes.ts. The
-//! file-type colors were chosen by search so every pair stays apart for
-//! color-blind readers too; see the prototype for the numbers.
+//! Colors: every color heft draws comes from one of these named slots. The
+//! file-type colors were chosen by search, not by eye: six hues held
+//! within 10° of their anchors (video crimson, images gold, audio violet,
+//! documents blue, archives teal, apps green), with lightness varied, so
+//! that every pair stays apart for protanopes and deuteranopes (OKLab
+//! ΔE ≥ 9.9 in both modes) and for everyone else (≥ 18.7). Any two can sit
+//! side by side on the map, so all pairs count. Caches, trash and other are
+//! quiet grays on purpose.
 //!
-//! A theme.toml in heft's config folder replaces them, in the form the
-//! prototype exports: the slots by name, file types under [categories],
-//! and optionally a base16 scheme to start from. Anything left out keeps
-//! heft's own light or dark value.
+//! A theme.toml in heft's config folder replaces them: the slots by name,
+//! file types under [categories], and optionally a base16 scheme to start
+//! from. Anything left out keeps heft's own light or dark value.
 
 use std::path::{Path, PathBuf};
 
@@ -235,7 +239,7 @@ fn parse_hex(text: &str) -> Option<Color32> {
     u32::from_str_radix(digits, 16).ok().map(hex)
 }
 
-/// The first family of a CSS-style list, as the prototype writes it; the
+/// The first family of a CSS-style list ("Inter, sans-serif"); the
 /// generic families mean the desktop's own font.
 fn font_family(list: &str) -> Option<String> {
     let first = list.split(',').next()?.trim().trim_matches(['"', '\'']);
@@ -253,7 +257,7 @@ fn expand_home(text: &str, theme_file: &Path) -> PathBuf {
 }
 
 /// A theme from a base16 (or base24) scheme, in its YAML or JSON form,
-/// mapped onto the slots as the prototype maps it.
+/// mapped onto the slots.
 pub fn from_base16(text: &str) -> Result<Theme, String> {
     let mut base = [None; 16];
     let mut rest = text;
@@ -341,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_what_the_prototype_exports_and_keeps_the_rest() {
+    fn reads_a_full_theme_and_keeps_the_rest() {
         let dir = temp_dir("export");
         let file = write(
             &dir,
