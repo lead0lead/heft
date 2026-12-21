@@ -2,6 +2,8 @@
 
 heft shows what takes up space on your disks, as a map.
 
+![heft showing a home folder: Pictures, Videos, Downloads and the rest as cells around Home in the middle, colored by kind of file, with the panel on the right listing what Home holds](screenshot.png)
+
 Most disk usage tools show one folder at a time, or a sunburst where
 anything three levels down turns into slivers. heft draws the whole
 folder tree in the hyperbolic plane instead: the folder you're looking

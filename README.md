@@ -2,8 +2,8 @@
 
 See what takes up space on your disks, as a map you can move around.
 
-![heft showing a home folder: Pictures, Videos, Downloads and the rest as cells around Home in the middle, colored by kind of file, with the panel on the right listing what Home holds](docs/src/screenshot.png)
-<sub>The home folder in the screenshot is made up.</sub>
+![heft gliding from a home folder into Pictures, throwing the map over to Camera, then stepping out to the disk picker and back into the home folder](docs/src/demo.gif)
+<sub>The home folder and disks in the recording are made up.</sub>
 
 heft draws your folders in the hyperbolic plane. The folder you're
 looking at sits large in the middle, and everything around it, its
