@@ -23,6 +23,8 @@ export interface Place {
   status?: "scanning" | "unavailable";
   /** Why it can't be opened, when it can't. */
   problem?: string;
+  /** When its tree was scanned (Unix seconds). */
+  scannedAt?: number;
   /** Where its disc sits in the picker's world. */
   at: Polar;
 }

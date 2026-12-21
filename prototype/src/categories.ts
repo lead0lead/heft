@@ -101,3 +101,8 @@ export function dominant(node: TreeNode): { category: Category; share: number } 
   return { category: best, share: total > 0 ? b[best] / total : 0 };
 }
 
+
+/** Drops the cached totals of `node` and every folder above it, after the tree changed there. */
+export function forgetBreakdown(node: TreeNode): void {
+  for (let n: TreeNode | undefined = node; n; n = n.parent) memo.delete(n);
+}

@@ -1,12 +1,28 @@
-import { type Breakdown, CATEGORIES, breakdown, dominant } from "./categories";
-import { colorOf } from "./colors";
+import { CATEGORIES, breakdown, dominant, forgetBreakdown } from "./categories";
+import { resetColors } from "./colors";
 import { formatBytes } from "./format";
 import { type Disk, ORIGIN, type Polar, distance, follow, project, towards, unproject } from "./hyper";
-import { type ScanDocument, type TreeNode, anchorOf, clearLayout, kidsOf, locate, pathTo, placeRoot } from "./layout";
+import {
+  type ScanDocument,
+  type TreeNode,
+  anchorOf,
+  clearLayout,
+  findByNames,
+  kidsOf,
+  locate,
+  pathTo,
+  placeKids,
+  placeRoot,
+  removeNode,
+  replaceContents,
+  restoreNode,
+} from "./layout";
+import { type Action, type InfoContent, formatAge, formatDate, renderInfo } from "./info";
 import { MapView } from "./map";
 import { type Place, PickerView, arrange } from "./picker";
 import { onThemeChange } from "./theme";
 import { createTuningPanel } from "./tune";
+import { confirmAction, hideMenu, menuOpen, showMenu, showToast } from "./ui";
 import { easings, tuning } from "./tuning";
 
 const canvas = document.getElementById("disk") as HTMLCanvasElement;
@@ -56,10 +72,23 @@ function load(doc: ScanDocument) {
   // The scanned folder is a place of its own unless it's a whole disk.
   if (!disks.some((d) => d.mount === doc.root)) {
     const isHome = /^\/home\/[^/]+$/.test(doc.root) || doc.root === "/root";
-    list.push({ name: isHome ? "Home" : (doc.root.split("/").pop() ?? doc.root), path: doc.root, tree: doc.tree });
+    list.push({
+      name: isHome ? "Home" : (doc.root.split("/").pop() ?? doc.root),
+      path: doc.root,
+      tree: doc.tree,
+      scannedAt: doc.scanned_at,
+    });
   }
   for (const d of disks) {
-    list.push({ name: d.name, path: d.mount, total: d.total, used: d.used, tree: d.mount === doc.root ? doc.tree : undefined });
+    const scanned = d.mount === doc.root;
+    list.push({
+      name: d.name,
+      path: d.mount,
+      total: d.total,
+      used: d.used,
+      tree: scanned ? doc.tree : undefined,
+      scannedAt: scanned ? doc.scanned_at : undefined,
+    });
   }
   places = arrange(list);
   history.length = 0;
@@ -127,6 +156,7 @@ function enterPlace(p: Place) {
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
         .then((doc: ScanDocument) => {
           p.tree = doc.tree;
+          p.scannedAt = doc.scanned_at;
           p.status = undefined;
           // Only open it if nobody has moved away meanwhile.
           if (scene === "picker" && distance(pickerCamera, p.at) < 0.05) show(p);
@@ -216,6 +246,32 @@ function updatePath() {
     pathBar.append(button);
   }
   pathBar.append(`  ${formatBytes(current.s)}`);
+
+  // Copying sits with the path it copies; rescanning with the place it
+  // rescans, which the path starts with.
+  const copy = iconButton(COPY_ICON, "Copy this path (Ctrl+C)", () => copyPath(current!));
+  const scanned = place.scannedAt ? ` · scanned ${formatAge(place.scannedAt)}` : "";
+  const refresh = iconButton(RESCAN_ICON, `Rescan ${place.name}${scanned} (F5)`, () => rescan(root!));
+  if (needsLive) {
+    refresh.disabled = true;
+    refresh.title = `Rescan ${place.name}${scanned}. ${needsLive}`;
+  }
+  pathBar.append(copy, refresh);
+}
+
+const COPY_ICON =
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V3.5A1 1 0 0 1 4 2.5h6.5"/></svg>';
+const RESCAN_ICON =
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M11.5 1.8v2.8h-2.8"/></svg>';
+
+function iconButton(svg: string, title: string, run: () => void): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.className = "icon";
+  b.title = title;
+  b.setAttribute("aria-label", title);
+  b.innerHTML = svg;
+  b.onclick = run;
+  return b;
 }
 
 function updateLegend() {
@@ -226,48 +282,170 @@ function updateLegend() {
       const total = disks.reduce((s, q) => s + q.total!, 0);
       const used = disks.reduce((s, q) => s + q.used!, 0);
       const count = disks.length === 1 ? "1 disk" : `${disks.length} disks`;
-      renderLegend(`${count} · ${formatBytes(used)} of ${formatBytes(total)} used`);
+      renderInfo(legend, { title: "This computer", facts: [`${count} · ${formatBytes(used)} of ${formatBytes(total)} used`] });
       return;
     }
-    const title = p.total ? `${p.name} · ${formatBytes(p.used!)} of ${formatBytes(p.total)}` : `${p.name} · ${formatBytes(p.tree?.s ?? 0)}`;
-    renderLegend(title, p.tree && breakdown(p.tree), p.total && p.total - p.used!);
+    const facts = p.total
+      ? [`${formatBytes(p.used!)} of ${formatBytes(p.total)} used`, `${formatBytes(p.total - p.used!)} free`]
+      : [formatBytes(p.tree?.s ?? 0)];
+    if (!p.tree) facts.push("Open it to see what's on it.");
+    renderInfo(legend, { title: p.name, facts, breakdown: p.tree && breakdown(p.tree), path: p.path });
     return;
   }
-  if (!current) return;
-  const folder = current.k === "d" || !current.parent ? current : current.parent;
-  const name = folder === root && place ? place.name : folder.n;
-  renderLegend(`${name} · ${formatBytes(folder.s)}`, breakdown(folder));
+  if (!current || !place) return;
+  renderInfo(legend, describe(current));
 }
 
-function renderLegend(heading: string, b?: Breakdown, free?: number) {
-  const title = Object.assign(document.createElement("strong"), { textContent: heading });
-  if (!b) {
-    const note = free !== undefined ? `${formatBytes(free)} free. Open it to see what's on it.` : "";
-    legend.replaceChildren(title, Object.assign(document.createElement("div"), { textContent: note }));
-    return;
+/** The panel's content for a cell in the map. */
+function describe(node: TreeNode): InfoContent {
+  const facts: string[] = [];
+  let size = formatBytes(node.s);
+  if (node.parent && node.parent.s > 0) size += ` · ${pct(node.s / node.parent.s)} of ${nameOf(node.parent)}`;
+  facts.push(size);
+  if (node.k === "d") {
+    if (node.f !== undefined) facts.push(`${node.f.toLocaleString("en")} files`);
+    if (node.u) facts.push("Some contents couldn't be read");
+    if (node.x) facts.push("Another drive, not scanned here");
+  } else {
+    facts.push(`Modified ${formatDate(node.m)}`);
   }
-  const total = CATEGORIES.reduce((sum, c) => sum + b[c.id], 0);
-  const bar = document.createElement("div");
-  bar.className = "bar";
-  const rows = document.createElement("div");
-  rows.className = "rows";
-  for (const c of CATEGORIES) {
-    const bytes = b[c.id];
-    if (total === 0 || bytes / total < 0.001) continue;
-    const segment = document.createElement("span");
-    segment.style.background = colorOf(c.id);
-    segment.style.flexGrow = String(bytes);
-    bar.append(segment);
-    const row = document.createElement("div");
-    const dot = document.createElement("i");
-    dot.style.background = colorOf(c.id);
-    const label = Object.assign(document.createElement("span"), { textContent: c.label });
-    const value = Object.assign(document.createElement("b"), { textContent: formatBytes(bytes) });
-    const share = Object.assign(document.createElement("em"), { textContent: `${Math.round((100 * bytes) / total)}%` });
-    row.append(dot, label, value, share);
-    rows.append(row);
+  if (!node.parent && place?.scannedAt) facts.push(`Scanned ${formatAge(place.scannedAt)}`);
+  return {
+    title: nameOf(node),
+    facts,
+    kind: node.k === "d" ? undefined : dominant(node).category,
+    breakdown: node.k === "d" ? breakdown(node) : undefined,
+    path: fullPath(node),
+    preview: live && node.k !== "d" ? `/api/thumb?path=${encodeURIComponent(fullPath(node))}` : undefined,
+    actions: actionsFor(node),
+  };
+}
+
+const nameOf = (node: TreeNode) => (!node.parent && place ? place.name : node.n);
+
+/** The node's path on disk: the place's folder plus the names below it. */
+function fullPath(node: TreeNode): string {
+  const below = pathTo(node).slice(1).map((n) => n.n);
+  const base = place?.path ?? "";
+  return below.length ? `${base.replace(/\/$/, "")}/${below.join("/")}` : base;
+}
+
+// Actions on items. In the prototype they go through the dev server (see
+// vite.config.ts); with the sample data there's nothing real to act on.
+const needsLive = live ? undefined : "Needs live mode (open with ?live)";
+
+async function act(action: string, path: string): Promise<{ trashed?: string }> {
+  const r = await fetch("/api/act", { method: "POST", body: JSON.stringify({ action, path }) });
+  const answer = await r.json();
+  if (!answer.ok) throw new Error(answer.error);
+  return answer;
+}
+
+function tryAct(action: string, path: string, done?: string) {
+  act(action, path)
+    .then(() => done && showToast(done))
+    .catch((e) => showToast(`Couldn't do that: ${e.message}`));
+}
+
+async function copyPath(node: TreeNode) {
+  await navigator.clipboard.writeText(fullPath(node));
+  showToast("Path copied", undefined, 2500);
+}
+
+/** What can be done with a cell, for the panel and the right-click menu. */
+function actionsFor(node: TreeNode): Action[] {
+  const path = fullPath(node);
+  const isFile = node.k !== "d";
+  const actions: Action[] = [
+    { label: "Open", run: () => tryAct("open", path), unavailable: needsLive },
+  ];
+  if (isFile) actions.push({ label: "Open with…", run: () => tryAct("open-with", path), unavailable: needsLive });
+  actions.push(
+    { label: "Show in folder", run: () => tryAct("show", path), unavailable: needsLive },
+    { label: "Terminal here", run: () => tryAct("terminal", path), unavailable: needsLive },
+    { label: "Copy path", run: () => copyPath(node) },
+  );
+  if (!isFile) actions.push({ label: node.parent ? "Rescan" : `Rescan ${nameOf(node)}`, run: () => rescan(node), unavailable: needsLive });
+  if (node.parent) actions.push({ label: "Move to Trash", run: () => trash(node), danger: true, unavailable: needsLive });
+  return actions;
+}
+
+/** After the tree changed: lay it out again and look at `keep` (or as near as still exists). */
+function mapChanged(keep: TreeNode) {
+  if (!root) return;
+  forgetBreakdown(keep);
+  resetColors();
+  clearLayout(root);
+  placeRoot(root);
+  for (const n of pathTo(keep).slice(0, -1)) placeKids(n);
+  current = undefined;
+  hovered = undefined;
+  glide = undefined;
+  fling = undefined;
+  history.length = 0;
+  setCamera(keep === root ? ORIGIN : anchorOf(keep));
+}
+
+let rescanning: TreeNode | undefined;
+
+/** Scans a folder again (the root: the whole place) and swaps in what's there now. */
+async function rescan(node: TreeNode) {
+  if (!root || !place || rescanning) return;
+  rescanning = node;
+  const name = nameOf(node);
+  const names = pathTo(current ?? node).slice(1).map((n) => n.n);
+  showToast(`Rescanning ${name}…`, undefined, 60_000);
+  try {
+    const r = await fetch(`/api/scan?path=${encodeURIComponent(fullPath(node))}`);
+    if (!r.ok) throw new Error(await r.text());
+    const doc: ScanDocument = await r.json();
+    const before = node.s;
+    replaceContents(node, doc.tree);
+    if (!node.parent) place.scannedAt = doc.scanned_at;
+    mapChanged(findByNames(root, names));
+    const change = doc.tree.s - before;
+    const note = Math.abs(change) < 1e6 ? "no real change" : `${change > 0 ? "+" : "−"}${formatBytes(Math.abs(change))}`;
+    showToast(`Rescanned ${name}: ${note}`);
+  } catch (e) {
+    showToast(`Couldn't rescan ${name}: ${(e as Error).message}`);
+  } finally {
+    rescanning = undefined;
   }
-  legend.replaceChildren(title, bar, rows);
+}
+
+/** Moves an item to the desktop's trash, after asking, with an undo. */
+async function trash(node: TreeNode) {
+  const what = node.k === "d" ? `${formatBytes(node.s)}, ${(node.f ?? 0).toLocaleString("en")} files` : formatBytes(node.s);
+  const sure = await confirmAction(
+    `Move “${node.n}” to the trash?`,
+    `${what}. You can get it back from the trash until it's emptied.`,
+    "Move to Trash",
+  );
+  if (!sure) return;
+  try {
+    const { trashed } = await act("trash", fullPath(node));
+    const parent = node.parent!;
+    removeNode(node);
+    mapChanged(parent);
+    showToast(
+      `Moved “${node.n}” to the trash`,
+      trashed ? { label: "Undo", run: () => undoTrash(node, trashed) } : undefined,
+      10_000,
+    );
+  } catch (e) {
+    showToast(`Couldn't move it to the trash: ${(e as Error).message}`);
+  }
+}
+
+async function undoTrash(node: TreeNode, trashed: string) {
+  try {
+    await act("restore", trashed);
+    restoreNode(node);
+    mapChanged(node);
+    showToast(`Put “${node.n}” back`, undefined, 3000);
+  } catch (e) {
+    showToast(`Couldn't put it back: ${(e as Error).message}`);
+  }
 }
 
 let pending = false;
@@ -508,6 +686,27 @@ function stepIn(x: number, y: number) {
   if (target) goTo(target);
 }
 
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (!root || fade || glide) return;
+  if (scene === "picker") {
+    const hit = picker.hitTest(places, pickerCamera, e.offsetX, e.offsetY);
+    if (!hit) return;
+    showMenu(e.clientX, e.clientY, hit.name, [
+      { label: "Open", run: () => enterPlace(hit) },
+      { label: "Show in file manager", run: () => tryAct("open", hit.path), unavailable: needsLive },
+      { label: "Terminal here", run: () => tryAct("terminal", hit.path), unavailable: needsLive },
+      {
+        label: "Copy path",
+        run: () => navigator.clipboard.writeText(hit.path).then(() => showToast("Path copied", undefined, 2500)),
+      },
+    ]);
+    return;
+  }
+  const hit = map.hitTest(root, camera, e.offsetX, e.offsetY);
+  if (hit) showMenu(e.clientX, e.clientY, nameOf(hit), actionsFor(hit));
+});
+
 canvas.addEventListener("pointerleave", () => {
   if (drag) return;
   hovered = undefined;
@@ -523,6 +722,10 @@ function back() {
 
 window.addEventListener("keydown", (e) => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  if (e.key === "Escape" && menuOpen()) {
+    hideMenu();
+    return;
+  }
   if (e.key === "t") tuningPanel.hidden = !tuningPanel.hidden;
   if (e.key === "?") toggleHelp();
   if (e.key === "Escape" && !help.hidden) {
@@ -543,6 +746,16 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft" && e.altKey) back();
   if (e.key === "Home" && root) goTo(root);
   if (e.key === "-") stepOut();
+  if (current) {
+    if (e.key === "F5" && root && !needsLive) {
+      e.preventDefault();
+      rescan(root);
+    }
+    if (e.key === "Enter" && !needsLive) tryAct("open", fullPath(current));
+    if (e.key === "Delete" && current.parent && !needsLive) trash(current);
+    // Ctrl+C copies the path, unless there's text selected to copy instead.
+    if (e.key === "c" && e.ctrlKey && !window.getSelection()?.toString()) copyPath(current);
+  }
   if (e.key === "+" || e.key === "=") stepIn(map.cx, map.cy);
 });
 window.addEventListener("mouseup", (e) => {

@@ -6,7 +6,9 @@ import type { TreeNode } from "./layout";
 import { onThemeChange, theme } from "./theme";
 
 let colors = new WeakMap<TreeNode, string>();
-onThemeChange(() => (colors = new WeakMap()));
+/** Forgets computed colors, after the theme or the tree changed. */
+export const resetColors = () => (colors = new WeakMap());
+onThemeChange(resetColors);
 
 export const colorOf = (category: Category): string => theme.categories[category];
 

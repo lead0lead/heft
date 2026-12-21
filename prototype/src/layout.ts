@@ -156,3 +156,53 @@ export function kidRanges(node: TreeNode): [number, number][] {
   return ranges;
 }
 
+
+const filesIn = (n: TreeNode) => (n.k === "d" ? (n.f ?? 0) : 1);
+const bySize = (a: TreeNode, b: TreeNode) => b.s - a.s || (a.n < b.n ? -1 : a.n > b.n ? 1 : 0);
+
+/** Adds a change in size and file count to every folder above `node`, keeping each one's children in size order. */
+function propagate(node: TreeNode, ds: number, da: number, df: number): void {
+  for (let n = node.parent; n; n = n.parent) {
+    n.s += ds;
+    n.a += da;
+    if (n.k === "d") n.f = (n.f ?? 0) + df;
+    n.c?.sort(bySize);
+  }
+}
+
+/** Gives `node` the contents of a fresh scan of the same folder, after a rescan. */
+export function replaceContents(node: TreeNode, fresh: TreeNode): void {
+  propagate(node, fresh.s - node.s, fresh.a - node.a, filesIn(fresh) - filesIn(node));
+  node.s = fresh.s;
+  node.a = fresh.a;
+  node.f = fresh.f;
+  node.m = fresh.m;
+  node.u = fresh.u;
+  node.x = fresh.x;
+  node.c = fresh.c;
+}
+
+/** Takes `node` out of the tree (it was moved to the trash). */
+export function removeNode(node: TreeNode): void {
+  const parent = node.parent!;
+  propagate(node, -node.s, -node.a, -filesIn(node));
+  parent.c = parent.c!.filter((c) => c !== node);
+}
+
+/** Puts a removed node back under its parent (the trash was undone). */
+export function restoreNode(node: TreeNode): void {
+  const parent = node.parent!;
+  parent.c = [...(parent.c ?? []), node].sort(bySize);
+  propagate(node, node.s, node.a, filesIn(node));
+}
+
+/** Follows a list of names down from `root`, as far as they still exist. */
+export function findByNames(root: TreeNode, names: string[]): TreeNode {
+  let node = root;
+  for (const name of names) {
+    const next = node.c?.find((c) => c.n === name);
+    if (!next) break;
+    node = next;
+  }
+  return node;
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { breakdown, dominant } from "./categories";
-import { type TreeNode, kidRanges, kidsOf, pathTo } from "./layout";
+import { type TreeNode, findByNames, kidRanges, kidsOf, pathTo, removeNode, replaceContents, restoreNode } from "./layout";
 
 const file = (n: string, s: number): TreeNode => ({ n, k: "f", s, a: s, m: 0 });
 
@@ -53,5 +53,43 @@ describe("categories", () => {
     const videos = d.c!.find((c) => c.n === "Videos")!;
     expect(dominant(videos).category).toBe("video");
     expect(dominant(videos).share).toBeCloseTo(800 / 810, 12);
+  });
+});
+
+describe("changing the tree", () => {
+  const build = () =>
+    dir("root", [dir("a", [file("a1", 30), file("a2", 10)]), dir("b", [file("b1", 50)])]);
+
+  it("removing and restoring an item updates every folder above it", () => {
+    const root = dir("root", [dir("a", [file("a1", 60), file("a2", 10)]), dir("b", [file("b1", 50)])]);
+    root.f = 3;
+    for (const d of root.c!) d.f = d.c!.length;
+    kidsOf(root).forEach((k) => kidsOf(k));
+    expect(root.c!.map((c) => c.n)).toEqual(["a", "b"]);
+    const a = root.c![0]!;
+    const a1 = a.c![0]!;
+    removeNode(a1);
+    expect(a.s).toBe(10);
+    expect(root.s).toBe(60);
+    expect(root.f).toBe(2);
+    // a is now smaller than b, so b comes first.
+    expect(root.c!.map((c) => c.n)).toEqual(["b", "a"]);
+    restoreNode(a1);
+    expect(root.s).toBe(120);
+    expect(root.f).toBe(3);
+    expect(a.c!.map((c) => c.n)).toEqual(["a1", "a2"]);
+    expect(root.c!.map((c) => c.n)).toEqual(["a", "b"]);
+  });
+
+  it("a rescan takes the fresh contents and corrects the totals above", () => {
+    const root = build();
+    kidsOf(root).forEach((k) => kidsOf(k));
+    const b = root.c!.find((c) => c.n === "b")!;
+    replaceContents(b, dir("b", [file("b1", 50), file("b2", 120)]));
+    expect(b.s).toBe(170);
+    expect(root.s).toBe(210);
+    expect(root.c![0]).toBe(b);
+    expect(findByNames(root, ["b", "b2"]).n).toBe("b2");
+    expect(findByNames(root, ["b", "gone"]).n).toBe("b");
   });
 });
