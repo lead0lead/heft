@@ -1,4 +1,5 @@
-//! JSON output for the browser prototype.
+//! JSON output for the browser prototype, and for opening a saved scan in
+//! the app.
 //!
 //! Keys are one letter because a home folder can have millions of entries:
 //! `n` name, `k` kind (`d`, `f`, `l` symlink, `o` other), `s` disk bytes,
@@ -7,9 +8,11 @@
 //! Names that aren't valid UTF-8 are converted lossily. The document also
 //! lists the machine's disks, so the app can offer them.
 
-use std::io::{self, Write};
-use std::path::Path;
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::{Disk, Kind, Node};
@@ -30,6 +33,103 @@ pub fn write_json(
         disks,
     };
     serde_json::to_writer(out, &doc).map_err(io::Error::other)
+}
+
+/// A scan read back from its JSON.
+pub struct Saved {
+    pub root: PathBuf,
+    pub scanned_at: i64,
+    pub tree: Node,
+    pub disks: Vec<Disk>,
+}
+
+pub fn read_json(input: impl Read) -> io::Result<Saved> {
+    let doc: SavedDocument =
+        serde_json::from_reader(io::BufReader::new(input)).map_err(io::Error::other)?;
+    if doc.version != FORMAT_VERSION {
+        return Err(io::Error::other(format!(
+            "a scan in format {}, not {FORMAT_VERSION}",
+            doc.version
+        )));
+    }
+    Ok(Saved {
+        root: doc.root.into(),
+        scanned_at: doc.scanned_at,
+        tree: doc.tree.into(),
+        disks: doc.disks.into_iter().map(Disk::from).collect(),
+    })
+}
+
+#[derive(Deserialize)]
+struct SavedDocument {
+    version: u32,
+    root: String,
+    scanned_at: i64,
+    #[serde(default)]
+    disks: Vec<SavedDisk>,
+    tree: SavedNode,
+}
+
+#[derive(Deserialize)]
+struct SavedNode {
+    n: String,
+    k: String,
+    s: u64,
+    a: u64,
+    #[serde(default)]
+    f: u64,
+    m: i64,
+    #[serde(default)]
+    u: u8,
+    #[serde(default)]
+    x: u8,
+    #[serde(default)]
+    c: Vec<SavedNode>,
+}
+
+impl From<SavedNode> for Node {
+    fn from(n: SavedNode) -> Node {
+        let kind = match n.k.as_str() {
+            "d" => Kind::Dir,
+            "f" => Kind::File,
+            "l" => Kind::Symlink,
+            _ => Kind::Other,
+        };
+        Node {
+            name: OsString::from(n.n),
+            kind,
+            disk: n.s,
+            apparent: n.a,
+            // Written for folders only; anything else counts itself.
+            files: if kind == Kind::Dir { n.f } else { 1 },
+            mtime: n.m,
+            unreadable: n.u != 0,
+            mount_point: n.x != 0,
+            children: n.c.into_iter().map(Node::from).collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SavedDisk {
+    name: String,
+    mount: String,
+    fs: String,
+    total: u64,
+    used: u64,
+}
+
+impl From<SavedDisk> for Disk {
+    fn from(d: SavedDisk) -> Disk {
+        Disk {
+            name: d.name,
+            mount: d.mount.into(),
+            device: String::new(),
+            fs: d.fs,
+            total: d.total,
+            used: d.used,
+        }
+    }
 }
 
 struct Document<'a> {

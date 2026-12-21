@@ -230,3 +230,28 @@ fn a_snapshot_counts_finished_and_running_folders_once() {
         meta.blocks() * 512 * 2 + 4096 + 4096 + 40_960 + 8192
     );
 }
+
+#[test]
+fn a_saved_scan_reads_back_the_same() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+    write_file(&tmp.path().join("a/b/x"), 5000);
+    write_file(&tmp.path().join("y"), 10);
+    let tree = scan(tmp.path(), Options::default()).unwrap();
+    let disk = Disk {
+        name: "Data".into(),
+        mount: "/mnt/data".into(),
+        device: String::new(),
+        fs: "ext4".into(),
+        total: 100,
+        used: 40,
+    };
+    let mut out = Vec::new();
+    write_json(&mut out, tmp.path(), 7, &tree, std::slice::from_ref(&disk)).unwrap();
+    let saved = read_json(out.as_slice()).unwrap();
+    assert_eq!(saved.root, tmp.path());
+    assert_eq!(saved.scanned_at, 7);
+    assert_eq!(saved.disks, [disk]);
+    same_tree(&tree, &saved.tree);
+    assert!(read_json(&b"{\"version\": 9}"[..]).is_err());
+}

@@ -4,7 +4,7 @@ mod disks;
 mod json;
 
 pub use disks::{Disk, list_disks};
-pub use json::write_json;
+pub use json::{Saved, read_json, write_json};
 
 use std::collections::HashSet;
 use std::ffi::OsString;
