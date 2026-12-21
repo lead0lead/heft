@@ -6,6 +6,7 @@ use heft_geom::{Category, Map};
 use heft_scan::Kind;
 
 use crate::app::format_bytes;
+use crate::picker::{Place, State};
 use crate::style::bold;
 use crate::theme::Theme;
 
@@ -32,6 +33,14 @@ impl Action {
             Action::MoveToTrash => "Move to Trash",
         }
     }
+
+    /// What a place in the disk picker offers.
+    pub const FOR_PLACE: [Action; 4] = [
+        Action::Open,
+        Action::ShowInFolder,
+        Action::Terminal,
+        Action::CopyPath,
+    ];
 
     /// What makes sense for an entry: "Open with" only for files, rescanning
     /// only folders, and the trash for anything but the root.
@@ -111,6 +120,89 @@ pub fn panel(ui: &mut egui::Ui, item: &Item, theme: &Theme) -> Option<Action> {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for action in Action::for_entry(e.kind, item.node == 0) {
+            if ui.button(action.label()).clicked() {
+                clicked = Some(action);
+            }
+        }
+    });
+    clicked
+}
+
+/// The panel while the disk picker is open: the place under the pointer or
+/// in the middle, or the whole computer when neither.
+pub fn place_panel(
+    ui: &mut egui::Ui,
+    places: &[Place],
+    place: Option<usize>,
+    theme: &Theme,
+) -> Option<Action> {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let title = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(RichText::new(text).font(bold(14.0)).color(theme.text)).wrap());
+    };
+    let Some(i) = place else {
+        title(ui, "This computer");
+        let (count, total, used) = places
+            .iter()
+            .filter_map(|p| p.space)
+            .fold((0, 0, 0), |(n, t, u), (total, used)| {
+                (n + 1, t + total, u + used)
+            });
+        let disks = if count == 1 {
+            "1 disk".to_owned()
+        } else {
+            format!("{count} disks")
+        };
+        ui.label(format!(
+            "{disks} · {} of {} used",
+            format_bytes(used),
+            format_bytes(total)
+        ));
+        return None;
+    };
+    let p = &places[i];
+    title(ui, &p.name);
+    match p.space {
+        Some((total, used)) => {
+            ui.label(format!(
+                "{} of {} used",
+                format_bytes(used),
+                format_bytes(total)
+            ));
+            ui.label(format!("{} free", format_bytes(total.saturating_sub(used))));
+        }
+        None => {
+            if let Some(used) = p.used() {
+                ui.label(format_bytes(used));
+            }
+        }
+    }
+    let note = match (&p.state, &p.map) {
+        (State::Scanning, _) => Some("Scanning…".to_owned()),
+        (State::Failed(e), _) => Some(e.clone()),
+        (State::Idle, None) => Some("Open it to see what's on it.".to_owned()),
+        (State::Idle, Some(_)) => None,
+    };
+    if let Some(note) = note {
+        ui.add(egui::Label::new(RichText::new(note).color(theme.text_muted)).wrap());
+    }
+    if let Some(map) = &p.map {
+        breakdown(ui, map, 0, theme);
+    }
+    ui.add_space(8.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new(p.path.display().to_string())
+                .monospace()
+                .color(theme.text_muted),
+        )
+        .wrap(),
+    );
+    ui.add_space(10.0);
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for action in Action::FOR_PLACE {
             if ui.button(action.label()).clicked() {
                 clicked = Some(action);
             }

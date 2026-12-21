@@ -1,7 +1,7 @@
-//! The window: the map in the middle, the path along the top, the panel on
-//! the right. Scanning and every change to the map (rescan, trash, undo)
-//! happen on other threads; the map is shared so the window keeps drawing
-//! it meanwhile.
+//! The window: the map (or the disk picker) in the middle, the path along
+//! the top, the panel on the right. Scanning and every change to a map
+//! (rescan, trash, undo) happen on other threads; maps are shared so the
+//! window keeps drawing them meanwhile.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,8 +15,9 @@ use heft_geom::{Edit, Map, ORIGIN, Polar, Settings};
 use heft_scan::{Kind, Node};
 
 use crate::desktop;
-use crate::gpu::{self, MapGpu, Outline};
+use crate::gpu::{self, Layer, MapGpu, Outline};
 use crate::info::{self, Action};
+use crate::picker::{self, Place, State};
 use crate::scene::{self, Screen};
 use crate::style;
 use crate::theme::Theme;
@@ -29,6 +30,20 @@ const GLIDE_MAX: f64 = 0.9;
 const FRICTION: f64 = 0.93;
 /// Pinching steps one level once this much zoom (as a log) has added up.
 const PINCH_STEP: f32 = 0.18;
+/// Seconds the map takes to fade in over the picker, or out of it.
+const FADE: f64 = 0.26;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Map,
+    Picker,
+}
+
+/// What to do when a glide arrives.
+enum Then {
+    Enter(usize),
+    Picker,
+}
 
 struct Glide {
     from: Polar,
@@ -36,9 +51,17 @@ struct Glide {
     to: Disk,
     start: f64,
     duration: f64,
+    then: Option<Then>,
 }
 
-/// A finished background change to the map.
+/// The map's opacity going from one value to the other.
+struct Fade {
+    start: f64,
+    from: f32,
+    to: f32,
+}
+
+/// A finished background change to a place's map.
 enum Edited {
     /// A fresh map, the names of the folder to look at in it, a message, and maybe an undo.
     Done {
@@ -52,6 +75,8 @@ enum Edited {
 
 /// What it takes to undo a move to the trash.
 struct Undo {
+    /// The place it was in.
+    place: usize,
     /// The entry gio gave it in the trash.
     entry: String,
     /// Names of the folder it was in, and the item itself as it was.
@@ -66,36 +91,41 @@ struct Toast {
     undo: Option<Undo>,
 }
 
+type Scanned = (usize, Result<Map, String>);
+type Finished = (usize, Edited);
+
 pub struct App {
     gpu: Option<MapGpu>,
-    scanning: Option<Receiver<Result<Map, String>>>,
     started: Instant,
-    failed: Option<String>,
-    /// Shared, so edits can work on it in the background while the window
-    /// keeps drawing it.
-    map: Option<Arc<Map>>,
-    /// The scanned folder, and what to call it ("Home").
-    root: PathBuf,
-    place: String,
+    /// Home and the disks; each keeps its map once scanned.
+    places: Vec<Place>,
+    /// The place whose map is shown, or was before the picker opened.
+    here: usize,
+    view: View,
     camera: Polar,
     /// The cell under the crosshair.
     current: usize,
     hovered: Option<usize>,
     history: Vec<usize>,
+    picker_camera: Polar,
+    picker_hovered: Option<usize>,
     glide: Option<Glide>,
+    fade: Option<Fade>,
     /// Disk units per second the content keeps moving after a throw.
     fling: Option<Disk>,
     drag_last: Option<Disk>,
     pinch: f32,
     last_step: f64,
     frame_ms: f32,
-    /// The cell a right-click menu was opened for.
+    /// The cell (or place, in the picker) a right-click menu was opened for.
     menu_node: Option<usize>,
     toast: Option<Toast>,
+    /// Finished scans of places.
+    scans: (Sender<Scanned>, Receiver<Scanned>),
     /// Failures from desktop actions running in the background.
     notices: (Sender<String>, Receiver<String>),
-    /// Finished background edits of the map.
-    edits: (Sender<Edited>, Receiver<Edited>),
+    /// Finished background edits, with the place they were made in.
+    edits: (Sender<Finished>, Receiver<Finished>),
     /// What a background edit is doing, while it runs.
     busy: Option<String>,
     /// The item waiting for a yes to the trash.
@@ -108,7 +138,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, place: String) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, name: String) -> App {
         let gpu = cc.wgpu_render_state.as_ref().map(MapGpu::new);
         style::load_fonts(&cc.egui_ctx);
         cc.egui_ctx
@@ -117,29 +147,21 @@ impl App {
             .set_style_of(egui::Theme::Dark, style::style(&Theme::dark(), true));
         let scheme = Arc::new(AtomicU8::new(scheme_code(desktop::prefers_dark())));
         watch_scheme(Arc::clone(&scheme), cc.egui_ctx.clone());
-        let (send, receive) = channel();
-        let ctx = cc.egui_ctx.clone();
-        let scan_root = root.clone();
-        std::thread::spawn(move || {
-            let result = heft_scan::scan(&scan_root, heft_scan::Options::default())
-                .map(|tree| Map::from_scan(tree, Settings::default()))
-                .map_err(|e| format!("{}: {e}", scan_root.display()));
-            let _ = send.send(result);
-            ctx.request_repaint();
-        });
-        App {
+        let (places, here) = picker::places(&root, &name, heft_scan::list_disks());
+        let mut app = App {
             gpu,
-            scanning: Some(receive),
             started: Instant::now(),
-            failed: None,
-            map: None,
-            root,
-            place,
+            places,
+            here,
+            view: View::Map,
             camera: ORIGIN,
             current: 0,
             hovered: None,
             history: Vec::new(),
+            picker_camera: ORIGIN,
+            picker_hovered: None,
             glide: None,
+            fade: None,
             fling: None,
             drag_last: None,
             pinch: 0.0,
@@ -147,6 +169,7 @@ impl App {
             frame_ms: 0.0,
             menu_node: None,
             toast: None,
+            scans: channel(),
             notices: channel(),
             edits: channel(),
             busy: None,
@@ -154,13 +177,19 @@ impl App {
             scheme,
             applied_scheme: u8::MAX,
             panel_height: 0.0,
-        }
+        };
+        app.scan(here, &cc.egui_ctx);
+        app
     }
 
-    /// Where an entry is on disk: the scanned folder plus the names below it.
+    fn map(&self) -> Option<&Arc<Map>> {
+        self.places[self.here].map.as_ref()
+    }
+
+    /// Where an entry is on disk: the place's folder plus the names below it.
     fn full_path(&self, node: usize) -> PathBuf {
-        let map = self.map.as_ref().unwrap();
-        let mut path = self.root.clone();
+        let map = self.map().unwrap();
+        let mut path = self.places[self.here].path.clone();
         for &n in &map.path(node)[1..] {
             path.push(&map.entries[n].name);
         }
@@ -168,8 +197,8 @@ impl App {
     }
 
     fn name_of(&self, node: usize) -> String {
-        match &self.map {
-            Some(_) if node == 0 => self.place.clone(),
+        match self.map() {
+            Some(_) if node == 0 => self.places[self.here].name.clone(),
             Some(map) => map.entries[node].name.clone(),
             None => String::new(),
         }
@@ -183,9 +212,120 @@ impl App {
         });
     }
 
+    /// Scans a place in the background; `scans` gets the map.
+    fn scan(&mut self, i: usize, ctx: &egui::Context) {
+        let place = &mut self.places[i];
+        if matches!(place.state, State::Scanning) {
+            return;
+        }
+        place.state = State::Scanning;
+        let path = place.path.clone();
+        let send = self.scans.0.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = heft_scan::scan(&path, heft_scan::Options::default())
+                .map(|tree| Map::from_scan(tree, Settings::default()))
+                .map_err(|e| format!("Couldn't be scanned: {e}"));
+            let _ = send.send((i, result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn scanned(&mut self, i: usize, result: Result<Map, String>, now: f64) {
+        match result {
+            Ok(map) => {
+                self.places[i].map = Some(Arc::new(map));
+                self.places[i].state = State::Idle;
+                if i == self.here && self.view == View::Map {
+                    self.set_camera(ORIGIN);
+                } else if self.view == View::Picker
+                    && self.fade.is_none()
+                    && self.glide.is_none()
+                    && distance(self.picker_camera, self.places[i].at) < 0.05
+                {
+                    // Only opened if nobody has moved away meanwhile.
+                    self.show(i, now);
+                }
+            }
+            Err(e) => self.places[i].state = State::Failed(e),
+        }
+    }
+
+    /// Puts a place's map on screen, centered on its root, fading in over the picker.
+    fn show(&mut self, i: usize, now: f64) {
+        self.here = i;
+        self.glide = None;
+        self.fling = None;
+        self.hovered = None;
+        self.picker_hovered = None;
+        self.menu_node = None;
+        self.history.clear();
+        self.set_camera(ORIGIN);
+        self.fade = Some(Fade {
+            start: now,
+            from: 0.0,
+            to: 1.0,
+        });
+    }
+
+    /// Back out of the map to the picker: to the root first, then the map
+    /// fades and the view pulls back to the middle. From the root, the
+    /// place's disc looks just like the map's root disc.
+    fn open_picker(&mut self, now: f64) {
+        if self.view != View::Map || self.map().is_none() || self.fade.is_some() {
+            return;
+        }
+        if distance(self.camera, ORIGIN) > 0.02 {
+            self.glide_to(ORIGIN, now, Some(Then::Picker));
+            return;
+        }
+        self.view = View::Picker;
+        self.picker_camera = self.places[self.here].at;
+        self.picker_hovered = None;
+        self.hovered = None;
+        self.menu_node = None;
+        self.fling = None;
+        self.fade = Some(Fade {
+            start: now,
+            from: 1.0,
+            to: 0.0,
+        });
+    }
+
+    fn enter(&mut self, i: usize, now: f64) {
+        let at = self.places[i].at;
+        self.glide_to(at, now, Some(Then::Enter(i)));
+    }
+
+    fn arrived(&mut self, then: Then, now: f64, ctx: &egui::Context) {
+        match then {
+            Then::Picker => self.open_picker(now),
+            Then::Enter(i) if self.places[i].map.is_some() => self.show(i, now),
+            Then::Enter(i) => self.scan(i, ctx),
+        }
+    }
+
+    /// Starts a desktop call off the UI thread (D-Bus or starting a program
+    /// can take a moment); it reports back only if it fails.
+    fn launch(
+        &self,
+        call: fn(&std::path::Path) -> Result<(), String>,
+        path: PathBuf,
+        ctx: &egui::Context,
+    ) {
+        let notices = self.notices.0.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = call(&path) {
+                let _ = notices.send(format!("Couldn't do that: {e}"));
+                ctx.request_repaint();
+            }
+        });
+    }
+
     fn run(&mut self, action: Action, node: usize, ctx: &egui::Context, now: f64) {
         let path = self.full_path(node);
-        let call: fn(&std::path::Path) -> Result<(), String> = match action {
+        let call = match action {
             Action::CopyPath => {
                 ctx.copy_text(path.display().to_string());
                 return self.toast("Path copied", now);
@@ -200,27 +340,36 @@ impl App {
             Action::ShowInFolder => desktop::show_in_folder,
             Action::Terminal => desktop::terminal,
         };
-        // Desktop calls can take a moment (D-Bus, starting a program), so
-        // they run off the UI thread and report back only if they fail.
-        let notices = self.notices.0.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = call(&path) {
-                let _ = notices.send(format!("Couldn't do that: {e}"));
-                ctx.request_repaint();
-            }
-        });
+        self.launch(call, path, ctx);
     }
 
-    /// Runs a change to the map in the background; the result comes back
-    /// through `edits` as a fresh map. One at a time.
+    fn run_place(&mut self, action: Action, i: usize, ctx: &egui::Context, now: f64) {
+        let path = self.places[i].path.clone();
+        match action {
+            Action::Open => self.enter(i, now),
+            Action::CopyPath => {
+                ctx.copy_text(path.display().to_string());
+                self.toast("Path copied", now);
+            }
+            // A place is a folder of its own: its contents are what to show.
+            Action::ShowInFolder => self.launch(desktop::open, path, ctx),
+            Action::Terminal => self.launch(desktop::terminal, path, ctx),
+            Action::OpenWith | Action::Rescan | Action::MoveToTrash => {}
+        }
+    }
+
+    /// Runs a change to a place's map in the background; the result comes
+    /// back through `edits` as a fresh map. One at a time.
     fn edit(
         &mut self,
+        place: usize,
         busy: String,
         ctx: &egui::Context,
         work: impl FnOnce(Arc<Map>) -> Result<Edited, String> + Send + 'static,
     ) {
-        let Some(map) = self.map.clone() else { return };
+        let Some(map) = self.places[place].map.clone() else {
+            return;
+        };
         if self.busy.is_some() {
             return;
         }
@@ -228,19 +377,19 @@ impl App {
         let send = self.edits.0.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = send.send(work(map).unwrap_or_else(Edited::Failed));
+            let _ = send.send((place, work(map).unwrap_or_else(Edited::Failed)));
             ctx.request_repaint();
         });
     }
 
     /// Scans a folder again (the root: the whole place) and swaps in what's there now.
     fn rescan(&mut self, node: usize, ctx: &egui::Context) {
-        let Some(map) = &self.map else { return };
+        let Some(map) = self.map() else { return };
         let path = self.full_path(node);
         let name = self.name_of(node);
         let keep = map.names(self.current);
         let before = map.entries[node].size;
-        self.edit(format!("Rescanning {name}…"), ctx, move |map| {
+        self.edit(self.here, format!("Rescanning {name}…"), ctx, move |map| {
             let tree = heft_scan::scan(&path, heft_scan::Options::default())
                 .map_err(|e| format!("Couldn't rescan {name}: {e}"))?;
             let change = tree.disk as i64 - before as i64;
@@ -252,11 +401,8 @@ impl App {
             let note = if change.unsigned_abs() < 1_000_000 {
                 "no real change".to_owned()
             } else {
-                format!(
-                    "{}{}",
-                    if change > 0 { "+" } else { "−" },
-                    format_bytes(change.unsigned_abs())
-                )
+                let sign = if change > 0 { "+" } else { "−" };
+                format!("{sign}{}", format_bytes(change.unsigned_abs()))
             };
             Ok(Edited::Done {
                 map: Box::new(Map::from_scan(tree, Settings::default())),
@@ -268,11 +414,13 @@ impl App {
     }
 
     fn trash(&mut self, node: usize, ctx: &egui::Context) {
-        let Some(map) = &self.map else { return };
+        let Some(map) = self.map() else { return };
         let path = self.full_path(node);
         let name = self.name_of(node);
         let parent = map.names(map.parent(node).unwrap_or(0));
+        let place = self.here;
         self.edit(
+            place,
             format!("Moving “{name}” to the trash…"),
             ctx,
             move |map| {
@@ -285,6 +433,7 @@ impl App {
                     keep: parent.clone(),
                     message: format!("Moved “{name}” to the trash"),
                     undo: entry.map(|entry| Undo {
+                        place,
                         entry,
                         parent,
                         kept,
@@ -297,23 +446,29 @@ impl App {
 
     fn undo(&mut self, undo: Undo, ctx: &egui::Context) {
         let name = undo.name.clone();
-        self.edit(format!("Putting “{name}” back…"), ctx, move |map| {
-            desktop::restore(&undo.entry).map_err(|e| format!("Couldn't put it back: {e}"))?;
-            let parent = map.find(&undo.parent);
-            let mut keep = map.names(parent);
-            keep.push(undo.kept.name.to_string_lossy().into_owned());
-            let tree = map.edited(Edit::Insert(parent, undo.kept));
-            Ok(Edited::Done {
-                map: Box::new(Map::from_scan(tree, Settings::default())),
-                keep,
-                message: format!("Put “{name}” back"),
-                undo: None,
-            })
-        });
+        self.edit(
+            undo.place,
+            format!("Putting “{name}” back…"),
+            ctx,
+            move |map| {
+                desktop::restore(&undo.entry).map_err(|e| format!("Couldn't put it back: {e}"))?;
+                let parent = map.find(&undo.parent);
+                let mut keep = map.names(parent);
+                keep.push(undo.kept.name.to_string_lossy().into_owned());
+                let tree = map.edited(Edit::Insert(parent, undo.kept));
+                Ok(Edited::Done {
+                    map: Box::new(Map::from_scan(tree, Settings::default())),
+                    keep,
+                    message: format!("Put “{name}” back"),
+                    undo: None,
+                })
+            },
+        );
     }
 
-    /// Takes a fresh map from an edit and looks at the same folder in it, or as near as still exists.
-    fn finished(&mut self, edited: Edited, now: f64) {
+    /// Takes a fresh map from an edit; if it's the place on screen, looks
+    /// at the same folder in it, or as near as still exists.
+    fn finished(&mut self, place: usize, edited: Edited, now: f64) {
         self.busy = None;
         match edited {
             Edited::Done {
@@ -328,13 +483,15 @@ impl App {
                 } else {
                     map.anchor(target)
                 };
-                self.map = Some(Arc::from(map));
-                self.glide = None;
-                self.fling = None;
-                self.hovered = None;
-                self.menu_node = None;
-                self.history.clear();
-                self.set_camera(camera);
+                self.places[place].map = Some(Arc::from(map));
+                if place == self.here {
+                    self.glide = None;
+                    self.fling = None;
+                    self.hovered = None;
+                    self.menu_node = None;
+                    self.history.clear();
+                    self.set_camera(camera);
+                }
                 let until = now + if undo.is_some() { 10.0 } else { 4.0 };
                 self.toast = Some(Toast {
                     text: message,
@@ -346,9 +503,33 @@ impl App {
         }
     }
 
-    /// Moves the camera, without letting it drift off past the outermost cells.
+    fn camera_now(&self) -> Polar {
+        match self.view {
+            View::Map => self.camera,
+            View::Picker => self.picker_camera,
+        }
+    }
+
+    fn move_camera(&mut self, c: Polar) {
+        match self.view {
+            View::Map => self.set_camera(c),
+            View::Picker => {
+                let limit = picker::limit(&self.places);
+                self.picker_camera = if c.rho > limit {
+                    Polar {
+                        rho: limit,
+                        theta: c.theta,
+                    }
+                } else {
+                    c
+                };
+            }
+        }
+    }
+
+    /// Moves the map's camera, without letting it drift off past the outermost cells.
     fn set_camera(&mut self, c: Polar) {
-        let Some(map) = &self.map else { return };
+        let Some(map) = self.map() else { return };
         let under = map.locate(c);
         let limit = map.entries[under].r1 + 1.0;
         self.camera = if c.rho > limit {
@@ -362,46 +543,43 @@ impl App {
         self.current = under;
     }
 
-    fn glide_to(&mut self, target: Polar, now: f64) {
+    fn glide_to(&mut self, target: Polar, now: f64, then: Option<Then>) {
         self.fling = None;
-        let units = distance(self.camera, target);
+        let from = self.camera_now();
+        let units = distance(from, target);
         self.glide = Some(Glide {
-            from: self.camera,
-            to: project(target, self.camera),
+            from,
+            to: project(target, from),
             start: now,
             duration: (GLIDE_BASE + GLIDE_PER_UNIT * units).min(GLIDE_MAX),
+            then,
         });
     }
 
     fn go_to(&mut self, node: usize, now: f64) {
-        let Some(map) = &self.map else { return };
+        let Some(map) = self.map() else { return };
         let target = map.anchor(node);
         if node != self.current {
             self.history.push(self.current);
         }
-        self.glide_to(target, now);
+        self.glide_to(target, now, None);
+    }
+
+    /// The place the picker's panel describes: under the pointer, or in the middle.
+    fn picker_focus(&self) -> Option<usize> {
+        self.picker_hovered
+            .or_else(|| picker::centered(&self.places, self.picker_camera))
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        if let Some(receiver) = &self.scanning {
-            match receiver.try_recv() {
-                Ok(Ok(map)) => {
-                    self.map = Some(Arc::from(map));
-                    self.scanning = None;
-                    self.set_camera(ORIGIN);
-                }
-                Ok(Err(e)) => {
-                    self.failed = Some(e);
-                    self.scanning = None;
-                }
-                Err(_) => {}
-            }
-        }
         let now = ui.input(|i| i.time);
-        while let Ok(edited) = self.edits.1.try_recv() {
-            self.finished(edited, now);
+        while let Ok((i, result)) = self.scans.1.try_recv() {
+            self.scanned(i, result, now);
+        }
+        while let Ok((place, edited)) = self.edits.1.try_recv() {
+            self.finished(place, edited, now);
         }
 
         let scheme = self.scheme.load(Ordering::Relaxed);
@@ -426,28 +604,28 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(14, 10)),
             )
             .show(ui, |ui| self.path_bar(ui, &theme));
-        if self.map.is_some() {
-            egui::Panel::right("info")
-                .resizable(false)
-                .show_separator_line(false)
-                .exact_size(300.0)
-                .frame(egui::Frame::NONE.fill(theme.background))
-                .show(ui, |ui| {
-                    // Centered vertically beside the disk, as in the
-                    // prototype, using the height the content had last frame.
-                    let free = ui.available_height() - self.panel_height;
-                    ui.add_space((free / 2.0).max(16.0));
-                    let inner = egui::Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 24,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| self.info_panel(ui, &theme));
-                    self.panel_height = inner.response.rect.height();
-                });
-        }
+        // The panel is there from the start, so the disk doesn't move over
+        // when the first scan finishes.
+        egui::Panel::right("info")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(300.0)
+            .frame(egui::Frame::NONE.fill(theme.background))
+            .show(ui, |ui| {
+                // Centered vertically beside the disk, as in the
+                // prototype, using the height the content had last frame.
+                let free = ui.available_height() - self.panel_height;
+                ui.add_space((free / 2.0).max(16.0));
+                let inner = egui::Frame::NONE
+                    .inner_margin(egui::Margin {
+                        left: 12,
+                        right: 24,
+                        top: 0,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| self.info_panel(ui, &theme));
+                self.panel_height = inner.response.rect.height();
+            });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme.background))
             .show(ui, |ui| self.map_view(ui, frame, &theme));
@@ -458,18 +636,42 @@ impl eframe::App for App {
 
 impl App {
     fn info_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let now = ui.input(|i| i.time);
+        if self.view == View::Picker {
+            let focus = self.picker_focus();
+            if let Some(action) = info::place_panel(ui, &self.places, focus, theme)
+                && let Some(i) = focus
+            {
+                self.run_place(action, i, ui.ctx(), now);
+            }
+            return;
+        }
+        if self.map().is_none() {
+            let place = &self.places[self.here];
+            ui.label(
+                egui::RichText::new(&place.name)
+                    .font(style::bold(14.0))
+                    .color(theme.text),
+            );
+            let status = match &place.state {
+                State::Failed(e) => e.clone(),
+                _ => "Scanning…".to_owned(),
+            };
+            ui.label(egui::RichText::new(status).color(theme.text_muted));
+            return;
+        }
         let node = self.current;
         let name = self.name_of(node);
         let path = self.full_path(node).display().to_string();
+        let map = Arc::clone(self.map().unwrap());
         let item = info::Item {
-            map: self.map.as_ref().unwrap(),
+            map: &map,
             node,
             name: &name,
-            root_name: &self.place,
+            root_name: &self.places[self.here].name,
             path: &path,
         };
         if let Some(action) = info::panel(ui, &item, theme) {
-            let now = ui.input(|i| i.time);
             self.run(action, node, ui.ctx(), now);
         }
     }
@@ -525,9 +727,8 @@ impl App {
         let Some(node) = self.confirm_trash else {
             return;
         };
-        let Some(map) = &self.map else { return };
+        let Some(map) = self.map() else { return };
         let e = &map.entries[node];
-        let name = self.name_of(node);
         let what = if e.kind == Kind::Dir {
             format!(
                 "{}, {} files",
@@ -537,6 +738,7 @@ impl App {
         } else {
             format_bytes(e.size)
         };
+        let name = self.name_of(node);
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("confirm trash")).show(ctx, |ui| {
             ui.set_max_width(380.0);
@@ -581,29 +783,35 @@ impl App {
     fn path_bar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let now = ui.input(|i| i.time);
         let mut target = None;
+        let mut picker = false;
         let mut copy = false;
         let mut rescan = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let Some(map) = &self.map else {
-                ui.label(egui::RichText::new(&self.place).font(style::bold(13.0)));
-                return;
+            let map = match (self.view, self.map()) {
+                (View::Map, Some(map)) => map,
+                (View::Picker, _) => {
+                    ui.label(egui::RichText::new("This computer").font(style::bold(13.0)));
+                    return;
+                }
+                (View::Map, None) => {
+                    ui.label(
+                        egui::RichText::new(&self.places[self.here].name).font(style::bold(13.0)),
+                    );
+                    return;
+                }
             };
             for (k, &node) in map.path(self.current).iter().enumerate() {
-                if k > 0 {
-                    ui.label(egui::RichText::new("/").color(theme.text_muted));
+                if k == 0 {
+                    // The place's name leads out to all the disks.
+                    let text = egui::RichText::new(&self.places[self.here].name)
+                        .font(style::bold(13.0))
+                        .color(theme.text);
+                    picker = ui.link(text).on_hover_text("Show all disks").clicked();
+                    continue;
                 }
-                let name = if node == 0 {
-                    self.place.clone()
-                } else {
-                    map.entries[node].name.clone()
-                };
-                let text = egui::RichText::new(name).color(theme.text);
-                let text = if k == 0 {
-                    text.font(style::bold(13.0))
-                } else {
-                    text
-                };
+                ui.label(egui::RichText::new("/").color(theme.text_muted));
+                let text = egui::RichText::new(&map.entries[node].name).color(theme.text);
                 if node == self.current {
                     ui.label(text);
                 } else if ui.link(text).clicked() {
@@ -623,7 +831,7 @@ impl App {
                 .clicked();
             rescan = ui
                 .add_enabled(self.busy.is_none(), egui::Button::new("Rescan").small())
-                .on_hover_text(format!("Rescan {} (F5)", self.place))
+                .on_hover_text(format!("Rescan {} (F5)", self.places[self.here].name))
                 .clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
@@ -635,6 +843,9 @@ impl App {
         });
         if let Some(node) = target {
             self.go_to(node, now);
+        }
+        if picker {
+            self.open_picker(now);
         }
         if copy {
             self.run(Action::CopyPath, self.current, ui.ctx(), now);
@@ -662,53 +873,103 @@ impl App {
             r: radius * ppp,
         };
 
-        if self.map.is_none() {
+        if self.view == View::Map && self.map().is_none() {
             self.waiting(ui, points, theme);
             return;
         }
 
         let (now, dt) = ui.input(|i| (i.time, (i.stable_dt as f64).min(0.05)));
-        self.handle_input(ui, &response, points, now);
-        self.hover_and_menu(&response, points, theme, now);
+        let mut map_alpha = if self.view == View::Map { 1.0 } else { 0.0 };
+        if let Some(f) = &self.fade {
+            let t = ((now - f.start) / FADE).min(1.0);
+            map_alpha = f.from + (f.to - f.from) * ease_in_out(t) as f32;
+            if t >= 1.0 {
+                let into_map = f.to > 0.5;
+                self.fade = None;
+                if into_map {
+                    self.view = View::Map;
+                } else {
+                    self.glide_to(ORIGIN, now, None);
+                }
+            }
+            ui.ctx().request_repaint();
+        } else {
+            self.handle_input(ui, &response, points, now);
+            self.hover_and_menu(&response, points, theme, now);
+        }
 
         if let Some(g) = &self.glide {
             let t = ((now - g.start) / g.duration).min(1.0);
-            let (from, to) = (g.from, g.to);
-            if t >= 1.0 {
-                self.glide = None;
+            let c = unproject(towards(g.to, ease_in_out(t)), g.from);
+            self.move_camera(c);
+            if t >= 1.0
+                && let Some(then) = self.glide.take().and_then(|g| g.then)
+            {
+                self.arrived(then, now, ui.ctx());
             }
-            self.set_camera(unproject(towards(to, ease_in_out(t)), from));
         }
         if let Some(v) = self.fling {
-            let c = unproject(Disk::new(-v.x * dt, -v.y * dt), self.camera);
-            self.set_camera(c);
+            let c = unproject(Disk::new(-v.x * dt, -v.y * dt), self.camera_now());
+            self.move_camera(c);
             let v = v.scale(FRICTION.powf(dt * 60.0));
             self.fling = (v.norm() > 0.02).then_some(v);
         }
-        if self.glide.is_some() || self.fling.is_some() {
+        let scanning = self
+            .places
+            .iter()
+            .any(|p| matches!(p.state, State::Scanning));
+        if self.glide.is_some() || self.fling.is_some() || (scanning && self.view == View::Picker) {
             ui.ctx().request_repaint();
         }
 
         let started = Instant::now();
-        let map = self.map.as_ref().unwrap();
-        let (cells, labels) = scene::visible(map, self.camera, pixels, theme, theme.root);
+        let moving = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
+        let settled = !moving && self.fade.is_none();
+        let picture = (self.view == View::Picker || self.fade.is_some()).then(|| {
+            let hovered = self.picker_hovered.filter(|_| settled);
+            picker::draw(&self.places, self.picker_camera, pixels, theme, hovered)
+        });
+        let map = self.map().filter(|_| map_alpha > 0.0).cloned();
+        let (cells, labels) = match &map {
+            Some(map) => scene::visible(map, self.camera, pixels, theme, theme.root),
+            None => (Vec::new(), Vec::new()),
+        };
         let find = |node: usize| cells.iter().find(|c| c.node == node);
         let mut outlines = Vec::new();
-        if let Some(cell) = find(self.current) {
-            outlines.push(Outline {
-                cell,
-                width: 1.5,
-                color: theme.text_muted,
-            });
+        if self.view == View::Map && self.fade.is_none() {
+            if let Some(cell) = find(self.current) {
+                outlines.push(Outline {
+                    cell,
+                    width: 1.5,
+                    color: theme.text_muted,
+                });
+            }
+            if let Some(cell) = self.hovered.filter(|_| settled).and_then(find) {
+                outlines.push(Outline {
+                    cell,
+                    width: 2.0,
+                    color: theme.text,
+                });
+            }
         }
-        let moving = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
-        if let Some(cell) = self.hovered.filter(|_| !moving).and_then(find) {
+        if let Some(cell) = picture.as_ref().and_then(|p| p.edge.as_ref()) {
             outlines.push(Outline {
                 cell,
                 width: 2.0,
                 color: theme.text,
             });
         }
+        let mut layers = Vec::new();
+        if let Some(p) = &picture {
+            layers.push(Layer {
+                cells: &p.cells,
+                alpha: 1.0,
+            });
+        }
+        layers.push(Layer {
+            cells: &cells,
+            alpha: map_alpha,
+        });
         let size = [
             (rect.width() * ppp).round() as u32,
             (rect.height() * ppp).round() as u32,
@@ -723,7 +984,7 @@ impl App {
                     disk: theme.disk,
                     rim: theme.rim,
                     gap: theme.gap,
-                    cells: &cells,
+                    layers: &layers,
                     outlines: &outlines,
                     pixels_per_point: ppp,
                 },
@@ -737,38 +998,45 @@ impl App {
         }
 
         let painter = ui.painter();
-        for label in &labels {
-            let pos = rect.min + vec2(label.pos[0], label.pos[1]) / ppp;
-            let size = label.size;
-            let full = self.name_of(label.node);
-            let name = fit(ui, &full, size, label.room / ppp);
-            if name.chars().count() < 3 && name != full {
-                continue;
-            }
-            if label.two_lines {
-                painter.text(
-                    pos - vec2(0.0, size * 0.55),
-                    Align2::CENTER_CENTER,
-                    name,
-                    FontId::proportional(size),
-                    label.color,
-                );
-                let bytes = format_bytes(map.entries[label.node].size);
-                painter.text(
-                    pos + vec2(0.0, size * 0.65),
-                    Align2::CENTER_CENTER,
-                    bytes,
-                    FontId::proportional(size - 1.0),
-                    label.color.gamma_multiply(0.8),
-                );
-            } else {
-                painter.text(
-                    pos,
-                    Align2::CENTER_CENTER,
-                    name,
-                    FontId::proportional(size),
-                    label.color,
-                );
+        let at = |p: [f32; 2]| rect.min + vec2(p[0], p[1]) / ppp;
+        if let Some(p) = &picture {
+            self.picker_text(ui, p, &at, 1.0 - map_alpha, points.r, now, theme);
+        }
+        if let Some(map) = &map {
+            for label in &labels {
+                let pos = at(label.pos);
+                let size = label.size;
+                let full = self.name_of(label.node);
+                let name = fit(ui, &full, size, label.room / ppp);
+                if name.chars().count() < 3 && name != full {
+                    continue;
+                }
+                let color = label.color.gamma_multiply(map_alpha);
+                if label.two_lines {
+                    painter.text(
+                        pos - vec2(0.0, size * 0.55),
+                        Align2::CENTER_CENTER,
+                        name,
+                        FontId::proportional(size),
+                        color,
+                    );
+                    let bytes = format_bytes(map.entries[label.node].size);
+                    painter.text(
+                        pos + vec2(0.0, size * 0.65),
+                        Align2::CENTER_CENTER,
+                        bytes,
+                        FontId::proportional(size - 1.0),
+                        color.gamma_multiply(0.8),
+                    );
+                } else {
+                    painter.text(
+                        pos,
+                        Align2::CENTER_CENTER,
+                        name,
+                        FontId::proportional(size),
+                        color,
+                    );
+                }
             }
         }
         // The crosshair marks the point the path describes.
@@ -778,7 +1046,94 @@ impl App {
         self.frame_ms = 0.9 * self.frame_ms + 0.1 * started.elapsed().as_secs_f32() * 1000.0;
     }
 
-    /// The hover details and the right-click menu, for the cell under the pointer.
+    /// The picker's spokes and text, over the rings the GPU drew. Each line
+    /// of a place's text has fallbacks, longest first; the first that fits
+    /// is used, and text too small to read is left out.
+    #[allow(clippy::too_many_arguments)]
+    fn picker_text(
+        &self,
+        ui: &egui::Ui,
+        picture: &picker::Picture,
+        at: &dyn Fn([f32; 2]) -> Pos2,
+        alpha: f32,
+        radius: f32,
+        now: f64,
+        theme: &Theme,
+    ) {
+        let painter = ui.painter();
+        let fade = |c: Color32| c.gamma_multiply(alpha);
+        for spoke in &picture.spokes {
+            let line: Vec<Pos2> = spoke.iter().map(|&p| at(p)).collect();
+            painter.add(egui::Shape::line(
+                line,
+                egui::Stroke::new(1.0, fade(theme.rim)),
+            ));
+        }
+        let (hub, scale) = picture.hub;
+        let size = (scale * radius * 0.07).min(13.0);
+        if size >= 8.0 {
+            painter.text(
+                at(hub),
+                Align2::CENTER_CENTER,
+                "This computer",
+                FontId::proportional(size),
+                fade(theme.text_muted),
+            );
+        }
+        let ppp = ui.ctx().pixels_per_point();
+        for caption in &picture.captions {
+            let disc = caption.disc / ppp;
+            let size = (disc / 4.0).min(16.0);
+            if size < 7.0 {
+                continue;
+            }
+            let width = 1.7 * disc;
+            let p = &self.places[caption.place];
+            let mut lines: Vec<(Vec<String>, FontId, Color32)> =
+                vec![(vec![p.name.clone()], style::bold(size), theme.text)];
+            if let Some(used) = p.used() {
+                lines.push((
+                    vec![format_bytes(used)],
+                    FontId::proportional(size * 1.3),
+                    theme.text,
+                ));
+            }
+            let notes = match (&p.state, p.space) {
+                (State::Scanning, _) => {
+                    vec![format!(
+                        "Scanning{}",
+                        ".".repeat(1 + (now / 0.4) as usize % 3)
+                    )]
+                }
+                (State::Failed(e), _) => vec![e.clone(), "Unavailable".to_owned()],
+                (State::Idle, Some((total, used))) => {
+                    let free = format_bytes(total.saturating_sub(used));
+                    vec![
+                        format!("of {} · {free} free", format_bytes(total)),
+                        format!("{free} free"),
+                    ]
+                }
+                (State::Idle, None) => Vec::new(),
+            };
+            if !notes.is_empty() && size >= 9.0 {
+                lines.push((notes, FontId::proportional(size * 0.8), theme.text_muted));
+            }
+            let step = size * 1.25;
+            let middle = (lines.len() - 1) as f32 / 2.0;
+            for (k, (options, font, color)) in lines.into_iter().enumerate() {
+                let measure = |s: &str| {
+                    ui.ctx()
+                        .fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), color).size().x)
+                };
+                if let Some(text) = options.into_iter().find(|t| measure(t) <= width) {
+                    let pos = at(caption.pos) + vec2(0.0, (k as f32 - middle) * step);
+                    painter.text(pos, Align2::CENTER_CENTER, text, font, fade(color));
+                }
+            }
+        }
+    }
+
+    /// The hover details and the right-click menu, for what's under the pointer.
     fn hover_and_menu(
         &mut self,
         response: &egui::Response,
@@ -793,12 +1148,17 @@ impl App {
         }
         let mut chosen = None;
         if let Some(node) = self.menu_node {
-            let kind = self.map.as_ref().unwrap().entries[node].kind;
-            let title = self.name_of(node);
+            let (title, actions) = match self.view {
+                View::Map => {
+                    let kind = self.map().unwrap().entries[node].kind;
+                    (self.name_of(node), Action::for_entry(kind, node == 0))
+                }
+                View::Picker => (self.places[node].name.clone(), Action::FOR_PLACE.to_vec()),
+            };
             response.context_menu(|ui| {
                 ui.label(egui::RichText::new(&title).color(theme.text_muted));
                 ui.separator();
-                for action in Action::for_entry(kind, node == 0) {
+                for action in actions {
                     if action == Action::MoveToTrash {
                         ui.separator();
                     }
@@ -810,15 +1170,18 @@ impl App {
             });
         }
         if let (Some(action), Some(node)) = (chosen, self.menu_node) {
-            self.run(action, node, &response.ctx, now);
+            match self.view {
+                View::Map => self.run(action, node, &response.ctx, now),
+                View::Picker => self.run_place(action, node, &response.ctx, now),
+            }
         }
 
         let moving = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
-        if moving || response.context_menu_opened() {
+        if moving || response.context_menu_opened() || self.view == View::Picker {
             return;
         }
         if let Some(node) = self.hovered {
-            let map = self.map.as_ref().unwrap();
+            let map = self.map().unwrap();
             let e = &map.entries[node];
             let name = self.name_of(node);
             let mut lines = vec![format_bytes(e.size)];
@@ -852,10 +1215,13 @@ impl App {
         }
     }
 
-    /// The cell drawn at a screen point, if any (past the outermost cells there's none).
+    /// The cell (or in the picker, the place) drawn at a screen point, if any.
     fn hit(&self, screen: Screen, p: Pos2) -> Option<usize> {
-        let map = self.map.as_ref()?;
         let z = screen.disk(p.x, p.y);
+        if self.view == View::Picker {
+            return picker::hit(&self.places, self.picker_camera, z);
+        }
+        let map = self.map()?;
         if z.norm2() >= 1.0 {
             return None;
         }
@@ -878,8 +1244,8 @@ impl App {
         {
             let z = screen.disk(p.x, p.y);
             if inside(z) && inside(last) {
-                let c = follow(unproject(last, self.camera), last, z, self.camera);
-                self.set_camera(c);
+                let camera = self.camera_now();
+                self.move_camera(follow(unproject(last, camera), last, z, camera));
             }
             self.drag_last = Some(z);
         }
@@ -895,12 +1261,19 @@ impl App {
             }
         }
         if response.clicked()
-            && let Some(node) = pointer.and_then(|p| self.hit(screen, p))
+            && let Some(hit) = pointer.and_then(|p| self.hit(screen, p))
         {
-            self.go_to(node, now);
+            match self.view {
+                View::Map => self.go_to(hit, now),
+                View::Picker => self.enter(hit, now),
+            }
         }
 
-        self.hovered = response.hover_pos().and_then(|p| self.hit(screen, p));
+        let hovered = response.hover_pos().and_then(|p| self.hit(screen, p));
+        match self.view {
+            View::Map => self.hovered = hovered,
+            View::Picker => self.picker_hovered = hovered,
+        }
 
         if response.hovered() {
             // Two-finger scrolling pans, measured from the center so the
@@ -911,27 +1284,36 @@ impl App {
                 if inside(to) {
                     self.glide = None;
                     self.fling = None;
-                    let c = follow(self.camera, Disk::ZERO, to, self.camera);
-                    self.set_camera(c);
+                    let camera = self.camera_now();
+                    self.move_camera(follow(camera, Disk::ZERO, to, camera));
                 }
             }
-            // Pinching (or Ctrl+wheel) steps one level in or out.
+            // Pinching (or Ctrl+wheel) steps one level in or out; out from
+            // the root goes to the disk picker.
             if zoom != 1.0 {
                 self.pinch += zoom.ln();
                 if self.pinch.abs() > PINCH_STEP && now - self.last_step > 0.28 {
                     let into = self.pinch > 0.0;
                     self.pinch = 0.0;
                     self.last_step = now;
-                    let map = self.map.as_ref().unwrap();
-                    let target = if into {
-                        self.hovered
-                            .filter(|&h| h != self.current)
-                            .or_else(|| map.children(self.current).next())
-                    } else {
-                        map.parent(self.current)
-                    };
-                    if let Some(t) = target {
-                        self.go_to(t, now);
+                    match (self.view, into) {
+                        (View::Map, true) => {
+                            let map = self.map().unwrap();
+                            let target = self
+                                .hovered
+                                .filter(|&h| h != self.current)
+                                .or_else(|| map.children(self.current).next());
+                            if let Some(t) = target {
+                                self.go_to(t, now);
+                            }
+                        }
+                        (View::Map, false) => self.step_out(now),
+                        (View::Picker, true) => {
+                            if let Some(i) = self.picker_focus() {
+                                self.enter(i, now);
+                            }
+                        }
+                        (View::Picker, false) => {}
                     }
                 }
             }
@@ -941,7 +1323,7 @@ impl App {
         if self.confirm_trash.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
             return;
         }
-        let (up, home, back, open, trash, rescan, copy) = ui.input(|i| {
+        let (up, home, back, open, trash, rescan, copy, escape) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::ArrowUp),
                 i.key_pressed(egui::Key::Home),
@@ -950,20 +1332,32 @@ impl App {
                 i.key_pressed(egui::Key::Delete),
                 i.key_pressed(egui::Key::F5),
                 i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                i.key_pressed(egui::Key::Escape),
             )
         });
-        let map = self.map.as_ref().unwrap();
-        if up && let Some(p) = map.parent(self.current) {
-            self.go_to(p, now);
+        let ctx = ui.ctx();
+        if self.view == View::Picker {
+            if escape && self.map().is_some() {
+                self.enter(self.here, now);
+            }
+            if home {
+                self.glide_to(ORIGIN, now, None);
+            }
+            if open && let Some(i) = self.picker_focus() {
+                self.enter(i, now);
+            }
+            return;
+        }
+        if up {
+            self.step_out(now);
         }
         if home {
             self.go_to(0, now);
         }
         if back && let Some(previous) = self.history.pop() {
-            let target = self.map.as_ref().unwrap().anchor(previous);
-            self.glide_to(target, now);
+            let target = self.map().unwrap().anchor(previous);
+            self.glide_to(target, now, None);
         }
-        let ctx = ui.ctx();
         if open {
             self.run(Action::Open, self.current, ctx, now);
         }
@@ -975,6 +1369,14 @@ impl App {
         }
         if copy {
             self.run(Action::CopyPath, self.current, ctx, now);
+        }
+    }
+
+    /// Up one level, and from the root out to the disk picker.
+    fn step_out(&mut self, now: f64) {
+        match self.map().and_then(|m| m.parent(self.current)) {
+            Some(p) => self.go_to(p, now),
+            None => self.open_picker(now),
         }
     }
 
@@ -990,10 +1392,11 @@ impl App {
         );
         let r = (Settings::default().root_radius / 2.0).tanh() as f32 * screen.r;
         painter.circle_filled(center, r, theme.root);
-        let (title, detail) = match &self.failed {
-            Some(e) => (format!("Couldn't scan {}", self.place), e.clone()),
-            None => (
-                self.place.clone(),
+        let place = &self.places[self.here];
+        let (title, detail) = match &place.state {
+            State::Failed(e) => (format!("Couldn't scan {}", place.name), e.clone()),
+            _ => (
+                place.name.clone(),
                 format!("Scanning… {} s", self.started.elapsed().as_secs()),
             ),
         };
@@ -1011,7 +1414,7 @@ impl App {
             FontId::proportional(12.0),
             theme.text_muted,
         );
-        if self.failed.is_none() {
+        if !matches!(place.state, State::Failed(_)) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }

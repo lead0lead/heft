@@ -2,6 +2,7 @@ mod app;
 mod desktop;
 mod gpu;
 mod info;
+mod picker;
 mod scene;
 mod style;
 mod theme;

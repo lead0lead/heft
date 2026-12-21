@@ -17,6 +17,9 @@ pub struct Theme {
     pub text_on_dark: Color32,
     pub text_on_light: Color32,
     pub accent: Color32,
+    /// Used and free space in the disk picker's rings, where no breakdown is known.
+    pub used: Color32,
+    pub free: Color32,
     /// How far folders are mixed toward the disk color: at least this, more for mixed contents.
     pub folder_tint: f32,
     pub categories: [Color32; 9],
@@ -39,6 +42,8 @@ impl Theme {
             text_on_dark: hex(0xffffff),
             text_on_light: hex(0x1d1d24),
             accent: hex(0x1d1d24),
+            used: hex(0x9b958a),
+            free: hex(0xe2ddd2),
             folder_tint: 0.2,
             categories: [
                 hex(0x9d1135),
@@ -66,6 +71,8 @@ impl Theme {
             text_on_dark: hex(0xf0efec),
             text_on_light: hex(0x111111),
             accent: hex(0xf0efec),
+            used: hex(0x6e6a62),
+            free: hex(0x2f2e2b),
             folder_tint: 0.25,
             categories: [
                 hex(0xcb445a),

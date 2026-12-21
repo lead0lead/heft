@@ -6,7 +6,7 @@
 use eframe::egui::{self, Color32};
 use eframe::egui_wgpu::{self, wgpu};
 use vello::kurbo::{Affine, BezPath, Circle, Stroke};
-use vello::peniko::{Color, Fill};
+use vello::peniko::{Color, Fill, Mix};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
 use crate::scene::{Cell, Screen};
@@ -47,6 +47,12 @@ fn path(points: &[[f32; 2]]) -> BezPath {
     p
 }
 
+/// Cells drawn together at one opacity: the map fades in and out over the picker.
+pub struct Layer<'a> {
+    pub cells: &'a [Cell],
+    pub alpha: f32,
+}
+
 pub struct Frame<'a> {
     pub size: [u32; 2],
     pub screen: Screen,
@@ -54,7 +60,7 @@ pub struct Frame<'a> {
     pub disk: Color32,
     pub rim: Color32,
     pub gap: Color32,
-    pub cells: &'a [Cell],
+    pub layers: &'a [Layer<'a>],
     pub outlines: &'a [Outline<'a>],
     /// Physical pixels per egui point, for line widths.
     pub pixels_per_point: f32,
@@ -91,17 +97,35 @@ impl MapGpu {
             &disk,
         );
         let gap = Stroke::new(frame.pixels_per_point as f64);
-        for cell in frame.cells {
-            let shape = path(&cell.outline);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                color(cell.fill),
-                None,
-                &shape,
-            );
-            if cell.gap {
-                scene.stroke(&gap, Affine::IDENTITY, color(frame.gap), None, &shape);
+        for layer in frame.layers {
+            if layer.alpha <= 0.0 {
+                continue;
+            }
+            let faded = layer.alpha < 1.0;
+            if faded {
+                scene.push_layer(
+                    Fill::NonZero,
+                    Mix::Normal,
+                    layer.alpha,
+                    Affine::IDENTITY,
+                    &disk,
+                );
+            }
+            for cell in layer.cells {
+                let shape = path(&cell.outline);
+                scene.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    color(cell.fill),
+                    None,
+                    &shape,
+                );
+                if cell.gap {
+                    scene.stroke(&gap, Affine::IDENTITY, color(frame.gap), None, &shape);
+                }
+            }
+            if faded {
+                scene.pop_layer();
             }
         }
         for o in frame.outlines {
