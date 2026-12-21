@@ -24,11 +24,16 @@ home folder. A .json file is a scan saved by heft-scan, shown as it was.";
 
 fn main() -> ExitCode {
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
-    if arg
-        .as_deref()
-        .is_some_and(|a| a == Path::new("-h") || a == Path::new("--help"))
-    {
+    let flag = |short: &str, long: &str| {
+        arg.as_deref()
+            .is_some_and(|a| a == Path::new(short) || a == Path::new(long))
+    };
+    if flag("-h", "--help") {
         println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if flag("-V", "--version") {
+        println!("heft {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
@@ -76,7 +81,8 @@ fn main() -> ExitCode {
         viewport: egui::ViewportBuilder::default()
             .with_title("heft")
             .with_inner_size([1200.0, 800.0])
-            .with_app_id("heft"),
+            .with_app_id("heft")
+            .with_icon(icon()),
         ..Default::default()
     };
     eframe::run_native(
@@ -85,6 +91,18 @@ fn main() -> ExitCode {
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, root, place, saved)))),
     )
     .map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+}
+
+/// The window icon, for X11; on Wayland the desktop entry's icon is used.
+fn icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/heft-256.png"))
+        .expect("the icon is a valid PNG")
+        .into_rgba8();
+    egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
 }
 
 /// Someone's home folder, as a saved scan from another machine names it.
