@@ -1947,8 +1947,24 @@ impl App {
                 i.key_pressed(egui::Key::Escape),
             )
         });
+        // Left and right go round: to the neighbouring folder in the same
+        // parent, or the neighbouring disk in the picker.
+        let (left, right, down) = ui.input(|i| {
+            (
+                !i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::ArrowDown),
+            )
+        });
+        let turn = i64::from(right) - i64::from(left);
         let ctx = ui.ctx();
         if self.view == View::Picker {
+            if turn != 0 {
+                let n = self.places.len() as i64;
+                let from = self.picker_focus().unwrap_or(self.here) as i64;
+                let at = self.places[(from + turn).rem_euclid(n) as usize].at;
+                self.glide_to(at, now, None);
+            }
             if escape && self.map().is_some() {
                 self.enter(self.here, now);
             }
@@ -1962,6 +1978,19 @@ impl App {
         }
         if up {
             self.step_out(now);
+        }
+        if down && let Some(largest) = self.map().and_then(|m| m.children(self.current).next()) {
+            self.go_to(largest, now);
+        }
+        if turn != 0
+            && let Some(map) = self.map()
+            && let Some(parent) = map.parent(self.current)
+        {
+            let siblings = map.children(parent);
+            let n = siblings.len() as i64;
+            let i = (self.current - siblings.start) as i64;
+            let next = siblings.start + (i + turn).rem_euclid(n) as usize;
+            self.go_to(next, now);
         }
         if home {
             self.go_to(0, now);
@@ -2185,6 +2214,11 @@ const HELP: &[(&str, &str)] = &[
     ("Click", "Go to that folder or file"),
     ("Pinch, Ctrl+wheel, + and −", "One level in or out"),
     ("Backspace or ↑", "Up to the parent; at the top, all disks"),
+    ("↓", "Into the largest folder or file here"),
+    (
+        "← and →",
+        "The next folder round; in all disks, the next disk",
+    ),
     ("The name at the top left", "All disks"),
     ("Home", "Back to the top of this disk"),
     ("Alt+←, mouse back button", "Back"),
