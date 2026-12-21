@@ -11,8 +11,10 @@ use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
@@ -24,7 +26,7 @@ pub enum Kind {
     Other,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Node {
     pub name: OsString,
     pub kind: Kind,
@@ -75,6 +77,78 @@ pub fn scan(root: &Path, options: Options) -> io::Result<Node> {
     Ok(scanner.dir(root, name, &meta))
 }
 
+/// Like `scan`, but also hands `progress` a snapshot of what has been
+/// found so far, now and then while it runs. Snapshots are whole trees
+/// with sizes and order worked out, like the final one. Taking one costs
+/// about as much as copying the tree, so the gap after each is at least
+/// twice what it took, and the scan itself keeps most of the time.
+pub fn scan_live(
+    root: &Path,
+    options: Options,
+    mut progress: impl FnMut(Node),
+) -> io::Result<Node> {
+    let meta = fs::metadata(root)?;
+    let name = root
+        .file_name()
+        .map(OsString::from)
+        .unwrap_or_else(|| root.as_os_str().to_owned());
+    if !meta.is_dir() {
+        return Ok(Node::leaf(name, &meta, true));
+    }
+    let scanner = Scanner {
+        options,
+        root_dev: meta.dev(),
+        seen_links: Mutex::new(HashSet::new()),
+    };
+    let top = OnceLock::new();
+    let (done, finished) = channel();
+    std::thread::scope(|s| {
+        let worker = s.spawn(|| {
+            let root = scanner.growing(root, name, &meta, 0, None, &top);
+            let mut node = root.lock().unwrap().node.take().unwrap();
+            node.finish();
+            let _ = done.send(());
+            node
+        });
+        let mut gap = MIN_GAP;
+        while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(gap) {
+            let started = Instant::now();
+            if let Some(tree) = top.get().and_then(|g| snapshot(g)) {
+                progress(tree);
+            }
+            gap = (started.elapsed() * 2).max(MIN_GAP);
+        }
+        Ok(worker.join().unwrap())
+    })
+}
+
+const MIN_GAP: Duration = Duration::from_millis(250);
+
+/// How many levels of folders show up in snapshots while still being
+/// scanned: the root, its folders and theirs. Deeper ones appear once done.
+const LIVE_DEPTH: usize = 3;
+
+/// A folder still being scanned: its files and finished subfolders so far
+/// (not yet added up), and its subfolders still being scanned.
+struct Growing {
+    /// Taken out once it's done.
+    node: Option<Node>,
+    running: Vec<Arc<Mutex<Growing>>>,
+}
+
+/// A copy of a growing folder as it stands. Locks go from a folder to its
+/// subfolders, the same order the scan takes them in, so they can't deadlock.
+fn snapshot(growing: &Mutex<Growing>) -> Option<Node> {
+    let g = growing.lock().unwrap();
+    let mut node = g.node.as_ref()?.clone();
+    node.children
+        .extend(g.running.iter().filter_map(|r| snapshot(r)));
+    node.finish();
+    Some(node)
+}
+
+type Subdir = (PathBuf, OsString, Metadata);
+
 struct Scanner {
     options: Options,
     root_dev: u64,
@@ -85,12 +159,70 @@ struct Scanner {
 
 impl Scanner {
     fn dir(&self, path: &Path, name: OsString, meta: &Metadata) -> Node {
+        let (mut node, subdirs) = self.list(path, name, meta);
+        let subdirs: Vec<Node> = subdirs
+            .into_par_iter()
+            .map(|(path, name, meta)| self.dir(&path, name, &meta))
+            .collect();
+        node.children.extend(subdirs);
+        node.finish();
+        node
+    }
+
+    /// Scans a folder the way `dir` does, but where snapshots can see it:
+    /// registered with its parent (or as the root) while it runs, its
+    /// finished subfolders added as they come in.
+    fn growing(
+        &self,
+        path: &Path,
+        name: OsString,
+        meta: &Metadata,
+        depth: usize,
+        parent: Option<&Arc<Mutex<Growing>>>,
+        top: &OnceLock<Arc<Mutex<Growing>>>,
+    ) -> Arc<Mutex<Growing>> {
+        let (node, subdirs) = self.list(path, name, meta);
+        let me = Arc::new(Mutex::new(Growing {
+            node: Some(node),
+            running: Vec::new(),
+        }));
+        match parent {
+            Some(p) => p.lock().unwrap().running.push(Arc::clone(&me)),
+            None => drop(top.set(Arc::clone(&me))),
+        }
+        subdirs.into_par_iter().for_each(|(path, name, meta)| {
+            if depth + 1 < LIVE_DEPTH {
+                let child = self.growing(&path, name, &meta, depth + 1, Some(&me), top);
+                // Moved from running to done in one step, so a snapshot
+                // sees it once, either way.
+                let mut g = me.lock().unwrap();
+                g.running.retain(|r| !Arc::ptr_eq(r, &child));
+                let mut node = child.lock().unwrap().node.take().unwrap();
+                node.finish();
+                g.node.as_mut().unwrap().children.push(node);
+            } else {
+                let node = self.dir(&path, name, &meta);
+                me.lock()
+                    .unwrap()
+                    .node
+                    .as_mut()
+                    .unwrap()
+                    .children
+                    .push(node);
+            }
+        });
+        me
+    }
+
+    /// A folder's own entry with its files (and mount points) as children,
+    /// and its subfolders still to scan.
+    fn list(&self, path: &Path, name: OsString, meta: &Metadata) -> (Node, Vec<Subdir>) {
         let mut node = Node::new(name, Kind::Dir, meta);
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
             Err(_) => {
                 node.unreadable = true;
-                return node;
+                return (node, Vec::new());
             }
         };
 
@@ -122,14 +254,7 @@ impl Scanner {
                     .push(Node::leaf(entry.file_name(), &meta, first));
             }
         }
-
-        let subdirs: Vec<Node> = subdirs
-            .into_par_iter()
-            .map(|(path, name, meta)| self.dir(&path, name, &meta))
-            .collect();
-        node.children.extend(subdirs);
-        node.finish();
-        node
+        (node, subdirs)
     }
 }
 

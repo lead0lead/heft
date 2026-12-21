@@ -163,3 +163,70 @@ fn json_uses_the_short_keys() {
         "file counts are only written for directories"
     );
 }
+
+fn same_tree(a: &Node, b: &Node) {
+    assert_eq!(a.name, b.name);
+    assert_eq!((a.disk, a.apparent, a.files), (b.disk, b.apparent, b.files));
+    assert_eq!(
+        a.children.len(),
+        b.children.len(),
+        "children of {:?}",
+        a.name
+    );
+    for (x, y) in a.children.iter().zip(&b.children) {
+        same_tree(x, y);
+    }
+}
+
+#[test]
+fn a_live_scan_ends_with_the_same_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    for dir in ["a/b/c/d", "a/e", "f/g/h", "i"] {
+        fs::create_dir_all(tmp.path().join(dir)).unwrap();
+    }
+    for (file, len) in [
+        ("x", 10),
+        ("a/y", 9000),
+        ("a/b/c/d/z", 70_000),
+        ("f/g/h/w", 300),
+        ("i/v", 5),
+    ] {
+        write_file(&tmp.path().join(file), len);
+    }
+    let plain = scan(tmp.path(), Options::default()).unwrap();
+    let live = scan_live(tmp.path(), Options::default(), |_| {}).unwrap();
+    same_tree(&plain, &live);
+}
+
+#[test]
+fn a_snapshot_counts_finished_and_running_folders_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let meta = fs::metadata(tmp.path()).unwrap();
+    let dir = |name: &str| Node::new(name.into(), Kind::Dir, &meta);
+    let file = |name: &str, len| Node::synthetic_file(name, len, 0);
+    let mut running = dir("running");
+    running.children.push(file("half", 8192));
+    let mut root = dir("root");
+    root.children.push(file("own", 4096));
+    root.children
+        .push(Node::synthetic_dir("done", 0, vec![file("old", 40_960)]));
+    let growing = Mutex::new(Growing {
+        node: Some(root),
+        running: vec![Arc::new(Mutex::new(Growing {
+            node: Some(running),
+            running: Vec::new(),
+        }))],
+    });
+    let tree = snapshot(&growing).unwrap();
+    assert_eq!(tree.files, 3);
+    let names: Vec<_> = tree
+        .children
+        .iter()
+        .map(|c| c.name.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["done", "running", "own"]);
+    assert_eq!(
+        tree.disk,
+        meta.blocks() * 512 * 2 + 4096 + 4096 + 40_960 + 8192
+    );
+}
