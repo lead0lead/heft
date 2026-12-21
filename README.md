@@ -1,0 +1,75 @@
+# heft
+
+See what takes up space on your disks, as a map you can move around.
+
+![heft showing a home folder: Pictures, Videos, Downloads and the rest as cells around Home in the middle, colored by kind of file, with the panel on the right listing what Home holds](docs/src/screenshot.png)
+<sub>The home folder in the screenshot is made up.</sub>
+
+heft draws your folders in the hyperbolic plane. The folder you're
+looking at sits large in the middle, and everything around it, its
+parents and siblings too, stays on the map, getting smaller toward the
+rim. Each cell's angle is its share of the space, and its color is the
+kind of file that fills it.
+
+- **A map, not a list.** Drag it, throw it, click a folder to glide
+  there, pinch to step in and out. You always see where you are.
+- **Fast.** Folders are scanned in parallel, the map fills in while the
+  scan runs, and moving around stays smooth with a million files on it.
+- **Make room where you look.** Open, show in folder, or move to the
+  trash with a confirmation and undo, right from the map.
+- **Fits your desktop.** Light and dark follow your desktop, with its
+  accent color and fonts; a `theme.toml` takes your own colors or a
+  base16 scheme.
+
+## Install
+
+Download `heft-<version>-linux-x86_64.tar.gz` from the
+[releases](https://github.com/lead0lead/heft/releases) (glibc 2.36 or
+newer: Debian 12, Ubuntu 22.10, Fedora 37 and later), then:
+
+```sh
+tar xzf heft-*-linux-x86_64.tar.gz
+cd heft-*-linux-x86_64
+./install.sh
+```
+
+It installs for your user into `~/.local`; `./install.sh --uninstall`
+removes it again. To build from source, see
+[Install](https://lead0lead.github.io/heft/install.html).
+
+## Quick start
+
+```sh
+heft                 # your home folder, or: heft ~/Videos
+```
+
+1. Look: the folder under the crosshair is described in the panel on the
+   right. Hover over any cell for its size.
+2. Move: drag, scroll with two fingers, or click a folder to glide there.
+   Backspace goes up.
+3. Switch disks: click the name at the top left.
+4. Make room: Delete moves what's under the crosshair to the trash, after
+   asking. Undo puts it back.
+
+## Help inside heft
+
+Press **`?`**, or the `?` in the bottom left corner, for every gesture
+and key. `man heft` has a summary in the terminal.
+
+## Documentation
+
+The full guide is at **[lead0lead.github.io/heft](https://lead0lead.github.io/heft/)**:
+[getting around](https://lead0lead.github.io/heft/getting-around.html),
+[disks and paths](https://lead0lead.github.io/heft/disks.html),
+[making room](https://lead0lead.github.io/heft/making-room.html),
+[themes](https://lead0lead.github.io/heft/themes.html) and
+[saved scans](https://lead0lead.github.io/heft/saved-scans.html).
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md), and how
+the code is put together in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Licence
+
+heft is free software under the MIT License ([LICENSE](LICENSE)). The
+licenses of the libraries in the heft binaries are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
