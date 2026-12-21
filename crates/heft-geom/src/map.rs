@@ -95,7 +95,11 @@ impl Map {
         while let Some((mut node, parent, context)) = queue.pop_front() {
             let index = entries.len() as u32;
             let children = std::mem::take(&mut node.children);
-            let name = node.name.to_string_lossy().into_owned();
+            // Names are almost always UTF-8 and then move over without a copy.
+            let name = node
+                .name
+                .into_string()
+                .unwrap_or_else(|name| name.to_string_lossy().into_owned());
             let context = context.inside(&name, node.kind);
             let category = if node.kind == Kind::Dir {
                 Category::Other
@@ -349,25 +353,29 @@ impl Map {
     }
 
     fn compute_breakdowns(&mut self) {
+        // Only folders get a breakdown; files add theirs straight into their
+        // folder's, so there's no per-entry table (72 bytes each).
+        let mut count = 0;
+        for e in &mut self.entries {
+            if e.kind == Kind::Dir {
+                e.breakdown = count;
+                count += 1;
+            }
+        }
+        let mut sums = vec![Breakdown::default(); count as usize];
         // Children come after parents, so walking backwards finishes every
         // folder's children before the folder itself.
-        let mut sums: Vec<Breakdown> = vec![Breakdown::default(); self.entries.len()];
-        for i in (0..self.entries.len()).rev() {
+        for i in (1..self.entries.len()).rev() {
             let e = &self.entries[i];
-            if e.kind != Kind::Dir {
-                sums[i].add(e.category, e.size);
-            }
-            if let Some(p) = self.parent(i) {
-                let b = sums[i];
+            let p = self.entries[e.parent as usize].breakdown as usize;
+            if e.kind == Kind::Dir {
+                let b = sums[e.breakdown as usize];
                 sums[p].merge(&b);
+            } else {
+                sums[p].add(e.category, e.size);
             }
         }
-        for (i, b) in sums.into_iter().enumerate() {
-            if self.entries[i].kind == Kind::Dir {
-                self.entries[i].breakdown = self.breakdowns.len() as u32;
-                self.breakdowns.push(b);
-            }
-        }
+        self.breakdowns = sums;
     }
 }
 

@@ -58,6 +58,19 @@ impl Category {
         }
     }
 
+    /// Lowercased on the stack: this runs once per file, over a million
+    /// times for a big home folder. No known extension is longer than 8.
+    fn of_extension_any_case(ext: &str) -> Category {
+        let mut buf = [0u8; 8];
+        let Some(lower) = buf.get_mut(..ext.len()) else {
+            return Category::Other;
+        };
+        lower.copy_from_slice(ext.as_bytes());
+        lower.make_ascii_lowercase();
+        // Lowercasing ASCII bytes keeps valid UTF-8 valid.
+        Category::of_extension(std::str::from_utf8(lower).unwrap())
+    }
+
     fn of_extension(ext: &str) -> Category {
         match ext {
             "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "wmv" | "flv" | "mpg" | "mpeg" => {
@@ -124,9 +137,7 @@ impl CategoryContext {
             CategoryContext::Cache => Category::Cache,
             CategoryContext::Trash => Category::Trash,
             CategoryContext::Plain => match file_name.rfind('.') {
-                Some(dot) if dot > 0 => {
-                    Category::of_extension(&file_name[dot + 1..].to_ascii_lowercase())
-                }
+                Some(dot) if dot > 0 => Category::of_extension_any_case(&file_name[dot + 1..]),
                 _ => Category::Other,
             },
         }
