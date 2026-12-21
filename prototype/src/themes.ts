@@ -127,7 +127,10 @@ export function fromBase16(text: string): Theme {
     disk: b("base00"),
     rim: b("base02"),
     gap: b("base00"),
-    root: b("base01"),
+    // Between the disk and the rim, so the root stands apart from the disk
+    // in every scheme. base01 often does, but in some (Catppuccin) it's
+    // darker than base00, and the root would read as a hole.
+    root: mixHex(b("base00"), b("base02"), 0.6),
     text: b("base05"),
     textMuted: b("base04"),
     textOnDark: dark ? b("base05") : b("base00"),
@@ -162,6 +165,17 @@ export function toToml(t: Theme): string {
   lines.push("", "[categories]");
   for (const [k, v] of Object.entries(t.categories)) lines.push(`${k} = "${v}"`);
   return lines.join("\n") + "\n";
+}
+
+/** "#rrggbb" a share t of the way from a to b. */
+function mixHex(a: string, b: string, t: number): string {
+  const x = parseInt(a.slice(1), 16);
+  const y = parseInt(b.slice(1), 16);
+  const ch = (shift: number) => {
+    const u = (x >> shift) & 255;
+    return Math.round(u + (((y >> shift) & 255) - u) * t);
+  };
+  return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, "0")}`;
 }
 
 /** Relative luminance, 0–1, of "#rrggbb". */
