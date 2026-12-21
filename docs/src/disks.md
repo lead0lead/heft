@@ -9,8 +9,8 @@ or pinching out.
 The picker shows your home folder and each disk as a disc around "This
 computer". The ring around each disc is its used and free space; once a
 place has been scanned, the used part shows the kinds of files in it.
-Click a disc, or press Enter with it in the middle, to open it. Escape
-goes back to where you were.
+Click a disc, or press Enter with it in the middle, to open it; Left and
+Right move between disks. Escape goes back to where you were.
 
 Places are scanned the first time you open them and kept while heft
 runs, so going back to one is instant.

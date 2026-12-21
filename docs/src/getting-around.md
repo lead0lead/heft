@@ -27,6 +27,8 @@ what it mostly holds.
 | Key | What it does |
 |---|---|
 | Backspace, Up | Up to the parent; at the top, the disk picker |
+| Down | Into the largest folder or file here |
+| Left, Right | The next folder round in the same parent |
 | Home | Back to the top of this place |
 | Alt+Left, mouse back button | Back to where you were |
 | `+`, `-` | One level in or out |
@@ -37,4 +39,11 @@ what it mostly holds.
 | F5 | Rescan this place |
 | `?` | Show all gestures and keys |
 
-The `?` button in the bottom left corner shows the same list.
+The `?` button in the bottom left corner shows the same list. Tab moves
+through the buttons in the panel.
+
+## Less motion
+
+If your desktop has animations turned off (in GNOME, COSMIC or KDE),
+heft does too: it cuts straight to a folder instead of gliding there,
+and the map stops where you let go of it instead of sliding on.

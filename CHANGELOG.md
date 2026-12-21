@@ -35,3 +35,6 @@ The first release.
 - `heft-scan`, which writes a scan as JSON, and `heft scan.json` to look
   at it on another machine.
 - A first-run hint and a `?` list of gestures and keys.
+- Arrow keys: Up and Down between a folder and its largest child, Left
+  and Right round the folders of the same parent, or between disks.
+- Less motion when the desktop has animations turned off.
