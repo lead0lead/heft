@@ -85,6 +85,7 @@ name = "heft-scan"
 version = "0.1.0"
 dependencies = [
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

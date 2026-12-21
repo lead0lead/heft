@@ -149,7 +149,7 @@ fn json_uses_the_short_keys() {
     let root = scan(tmp.path(), Options::default()).unwrap();
 
     let mut out = Vec::new();
-    write_json(&mut out, tmp.path(), 0, &root).unwrap();
+    write_json(&mut out, tmp.path(), 0, &root, &[]).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&out).unwrap();
 
     assert_eq!(doc["version"], 1);

@@ -11,7 +11,9 @@ mod rng;
 
 use std::collections::HashSet;
 
-use heft_scan::Node;
+use std::path::PathBuf;
+
+use heft_scan::{Disk, Node};
 use rng::{GB, KB, MB, Rng, civil_from_days, days_from_civil};
 
 pub const ROOT: &str = "/home/sam";
@@ -55,6 +57,32 @@ pub fn home(seed: u64, scale: f64) -> Node {
         home.file(name, len, g.recent());
     }
     home.build()
+}
+
+/// Made-up disks for the picker: the system disk the home folder is on (the
+/// home folder plus about 78 GB of system), a large data disk and a USB
+/// stick.
+pub fn disks(home: &Node) -> Vec<Disk> {
+    const GB: u64 = 1_000_000_000;
+    let disk = |name: &str, mount: &str, fs: &str, total: u64, used: u64| Disk {
+        name: name.into(),
+        mount: PathBuf::from(mount),
+        device: String::new(),
+        fs: fs.into(),
+        total,
+        used,
+    };
+    vec![
+        disk("System", "/", "ext4", 512 * GB, home.disk + 78 * GB),
+        disk("Data", "/mnt/data", "ext4", 2000 * GB, 1124 * GB),
+        disk(
+            "USB stick",
+            "/run/media/sam/USB stick",
+            "exfat",
+            64 * GB,
+            12 * GB,
+        ),
+    ]
 }
 
 struct Gen {

@@ -3,7 +3,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use heft_fixture::{ROOT, SCANNED_AT, home};
+use heft_fixture::{ROOT, SCANNED_AT, disks, home};
 use heft_scan::write_json;
 
 const USAGE: &str = "\
@@ -52,16 +52,17 @@ fn main() -> ExitCode {
     }
 
     let tree = home(seed, scale);
+    let disks = disks(&tree);
     let root = Path::new(ROOT);
     let written = match &output {
         Some(file) => File::create(file).and_then(|f| {
             let mut out = BufWriter::new(f);
-            write_json(&mut out, root, SCANNED_AT, &tree)?;
+            write_json(&mut out, root, SCANNED_AT, &tree, &disks)?;
             out.flush()
         }),
         None => {
             let mut out = BufWriter::new(io::stdout().lock());
-            write_json(&mut out, root, SCANNED_AT, &tree).and_then(|()| out.flush())
+            write_json(&mut out, root, SCANNED_AT, &tree, &disks).and_then(|()| out.flush())
         }
     };
     if let Err(err) = written {

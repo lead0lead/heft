@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use heft_scan::{Options, scan, write_json};
+use heft_scan::{Options, list_disks, scan, write_json};
 
 const USAGE: &str = "\
 usage: heft-scan [options] PATH
@@ -58,15 +58,16 @@ fn main() -> ExitCode {
     let scanned_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
+    let disks = list_disks();
     let written = match &output {
         Some(file) => File::create(file).and_then(|f| {
             let mut out = BufWriter::new(f);
-            write_json(&mut out, &root, scanned_at, &tree)?;
+            write_json(&mut out, &root, scanned_at, &tree, &disks)?;
             out.flush()
         }),
         None => {
             let mut out = BufWriter::new(io::stdout().lock());
-            write_json(&mut out, &root, scanned_at, &tree).and_then(|()| out.flush())
+            write_json(&mut out, &root, scanned_at, &tree, &disks).and_then(|()| out.flush())
         }
     };
     if let Err(err) = written {

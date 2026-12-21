@@ -8,7 +8,7 @@ use super::*;
 
 fn json(tree: &Node) -> Vec<u8> {
     let mut out = Vec::new();
-    write_json(&mut out, Path::new(ROOT), SCANNED_AT, tree).unwrap();
+    write_json(&mut out, Path::new(ROOT), SCANNED_AT, tree, &disks(tree)).unwrap();
     out
 }
 

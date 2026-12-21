@@ -1,7 +1,9 @@
 //! Walks a directory tree and records how much disk space each entry uses.
 
+mod disks;
 mod json;
 
+pub use disks::{Disk, list_disks};
 pub use json::write_json;
 
 use std::collections::HashSet;
