@@ -335,16 +335,11 @@ impl App {
     /// Scans a place in the background; `scans` gets the map.
     /// A scan saved by heft-scan, laid out off the UI thread like a fresh
     /// one. Its other places weren't scanned with it, and scanning them
-    /// here would show this machine instead, so they stay out of reach.
+    /// here would show this machine instead, so they can't be opened (see
+    /// `arrived`).
     fn show_saved(&mut self, tree: Node, ctx: &egui::Context) {
         self.saved = true;
-        for (i, place) in self.places.iter_mut().enumerate() {
-            place.state = if i == self.here {
-                State::Scanning
-            } else {
-                State::Failed("Not in this saved scan".to_owned())
-            };
-        }
+        self.places[self.here].state = State::Scanning;
         let (i, send, ctx) = (self.here, self.scans.0.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = send.send((i, Ok(Map::from_scan(tree, Settings::default())), true));
@@ -509,6 +504,9 @@ impl App {
         match then {
             Then::Picker => self.open_picker(now),
             Then::Enter(i) if self.places[i].map.is_some() => self.show(i, now),
+            Then::Enter(i) if self.saved => {
+                self.places[i].state = State::Failed("Not in this saved scan".to_owned());
+            }
             Then::Enter(i) => self.scan(i, ctx),
         }
     }
