@@ -23,7 +23,7 @@ use crate::picker::{self, Place, State};
 use crate::preview;
 use crate::scene::{self, Screen};
 use crate::style;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 
 /// Glide timing: a base, plus this much per hyperbolic unit travelled, up to a cap.
 const GLIDE_BASE: f64 = 0.28;
@@ -161,16 +161,36 @@ pub struct App {
     preview_wanted: Option<(PathBuf, f64)>,
     loading: HashSet<PathBuf>,
     loads: (Sender<Loaded>, Receiver<Loaded>),
+    /// The theme from theme.toml, which replaces following the desktop.
+    custom: Option<Theme>,
+    /// What egui was last set up with: the theme file's theme (or none),
+    /// and the font family.
+    applied: Option<(Option<Theme>, Option<String>)>,
+    /// A problem reading theme.toml, waiting to be shown.
+    theme_problem: Option<String>,
+    themes: (Sender<ThemeFile>, Receiver<ThemeFile>),
 }
+
+/// What's in theme.toml now: a theme, no file, or a problem with it.
+type ThemeFile = Result<Option<Theme>, String>;
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, name: String) -> App {
         let gpu = cc.wgpu_render_state.as_ref().map(MapGpu::new);
-        style::load_fonts(&cc.egui_ctx);
-        cc.egui_ctx
-            .set_style_of(egui::Theme::Light, style::style(&Theme::light(), false));
-        cc.egui_ctx
-            .set_style_of(egui::Theme::Dark, style::style(&Theme::dark(), true));
+        let custom = theme::config_file()
+            .filter(|f| f.exists())
+            .map(|f| theme::load(&f));
+        let (custom, theme_problem) = match custom {
+            Some(Ok(t)) => (Some(t), None),
+            Some(Err(e)) => (None, Some(e)),
+            None => (None, None),
+        };
+        style::load_fonts(
+            &cc.egui_ctx,
+            custom.as_ref().and_then(|t| t.font.as_deref()),
+        );
+        let themes = channel();
+        watch_theme(themes.0.clone(), cc.egui_ctx.clone());
         let scheme = Arc::new(AtomicU8::new(scheme_code(desktop::prefers_dark())));
         watch_scheme(Arc::clone(&scheme), cc.egui_ctx.clone());
         let (places, here) = picker::places(&root, &name, heft_scan::list_disks());
@@ -213,6 +233,10 @@ impl App {
             preview_wanted: None,
             loading: HashSet::new(),
             loads: channel(),
+            custom,
+            applied: None,
+            theme_problem,
+            themes,
         };
         app.scan(here, &cc.egui_ctx);
         app
@@ -707,20 +731,7 @@ impl eframe::App for App {
             self.previews.insert(path, texture);
         }
 
-        let scheme = self.scheme.load(Ordering::Relaxed);
-        if scheme != self.applied_scheme {
-            self.applied_scheme = scheme;
-            ui.ctx().set_theme(match scheme {
-                1 => egui::ThemePreference::Dark,
-                2 => egui::ThemePreference::Light,
-                _ => egui::ThemePreference::System,
-            });
-        }
-        let theme = if ui.ctx().theme() == egui::Theme::Dark {
-            Theme::dark()
-        } else {
-            Theme::light()
-        };
+        let theme = self.apply_theme(ui.ctx(), now);
 
         egui::Panel::top("path")
             .frame(
@@ -806,6 +817,67 @@ impl App {
         };
         if let Some(action) = info::panel(ui, &item, theme) {
             self.run(action, node, ui.ctx(), now);
+        }
+    }
+
+    /// Sets egui up for the theme in use: theme.toml's when there is one
+    /// (kept as it was while the file has a problem), else heft's own light
+    /// or dark, following the desktop. Returns the theme to draw with.
+    fn apply_theme(&mut self, ctx: &egui::Context, now: f64) -> Theme {
+        while let Ok(file) = self.themes.1.try_recv() {
+            match file {
+                Ok(theme) => self.custom = theme,
+                Err(e) => self.theme_problem = Some(e),
+            }
+        }
+        if let Some(e) = self.theme_problem.take() {
+            self.toast = Some(Toast {
+                text: format!("theme.toml: {e}"),
+                until: now + 8.0,
+                undo: None,
+            });
+        }
+        let font = self.custom.as_ref().and_then(|t| t.font.clone());
+        let wanted = (self.custom.clone(), font.clone());
+        if self.applied.as_ref() != Some(&wanted) {
+            if self.applied.as_ref().is_some_and(|(_, f)| *f != font) {
+                style::load_fonts(ctx, font.as_deref());
+            }
+            match &self.custom {
+                Some(t) => {
+                    let mode = if t.dark {
+                        egui::Theme::Dark
+                    } else {
+                        egui::Theme::Light
+                    };
+                    ctx.set_style_of(mode, style::style(t));
+                    ctx.set_theme(mode);
+                }
+                None => {
+                    ctx.set_style_of(egui::Theme::Light, style::style(&Theme::light()));
+                    ctx.set_style_of(egui::Theme::Dark, style::style(&Theme::dark()));
+                    // Picked up again from the desktop just below.
+                    self.applied_scheme = u8::MAX;
+                }
+            }
+            self.applied = Some(wanted);
+        }
+        if let Some(t) = &self.custom {
+            return t.clone();
+        }
+        let scheme = self.scheme.load(Ordering::Relaxed);
+        if scheme != self.applied_scheme {
+            self.applied_scheme = scheme;
+            ctx.set_theme(match scheme {
+                1 => egui::ThemePreference::Dark,
+                2 => egui::ThemePreference::Light,
+                _ => egui::ThemePreference::System,
+            });
+        }
+        if ctx.theme() == egui::Theme::Dark {
+            Theme::dark()
+        } else {
+            Theme::light()
         }
     }
 
@@ -2046,6 +2118,41 @@ fn scheme_code(dark: Option<bool>) -> u8 {
         Some(false) => 2,
         None => 0,
     }
+}
+
+/// Reloads theme.toml when it (or the base16 scheme it names) changes, so
+/// a theme can be edited with heft open. Checks once a second; it's a few
+/// file times.
+fn watch_theme(send: Sender<ThemeFile>, ctx: egui::Context) {
+    let Some(file) = theme::config_file() else {
+        return;
+    };
+    let stamps = |file: &std::path::Path| -> Vec<Option<std::time::SystemTime>> {
+        theme::sources(file)
+            .iter()
+            .map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+            .collect()
+    };
+    std::thread::spawn(move || {
+        let mut last = stamps(&file);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let now = stamps(&file);
+            if now == last {
+                continue;
+            }
+            last = now;
+            let theme = if file.exists() {
+                theme::load(&file).map(Some)
+            } else {
+                Ok(None)
+            };
+            if send.send(theme).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    });
 }
 
 /// Follows the desktop's light/dark setting while heft runs. A plain poll:

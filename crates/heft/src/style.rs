@@ -19,8 +19,10 @@ pub fn bold(size: f32) -> FontId {
 }
 
 /// Loads the desktop's sans, bold and monospace fonts (as fontconfig
-/// resolves them), keeping egui's own fonts behind them for missing glyphs.
-pub fn load_fonts(ctx: &egui::Context) {
+/// resolves them; the sans and bold can be a family the theme names),
+/// keeping egui's own fonts behind them for missing glyphs.
+pub fn load_fonts(ctx: &egui::Context, family: Option<&str>) {
+    let sans = family.unwrap_or("sans-serif").to_owned();
     let mut fonts = FontDefinitions::default();
     let fallback_sans = fonts
         .families
@@ -35,8 +37,8 @@ pub fn load_fonts(ctx: &egui::Context) {
     // fontconfig answers one pattern per call; asked all at once, the
     // three calls take about as long as one.
     let [sans_font, bold_font, mono_font] = std::thread::scope(|s| {
-        ["sans-serif", "sans-serif:bold", "monospace"]
-            .map(|pattern| s.spawn(move || system_font(pattern)))
+        [sans.clone(), format!("{sans}:bold"), "monospace".to_owned()]
+            .map(|pattern| s.spawn(move || system_font(&pattern)))
             .map(|t| t.join().unwrap())
     });
     let mut family = |name: &str, font: Option<Vec<u8>>, fallback: &[String]| -> Vec<String> {
@@ -73,7 +75,7 @@ fn system_font(pattern: &str) -> Option<Vec<u8>> {
 }
 
 /// egui's style in a theme's colors.
-pub fn style(theme: &Theme, dark: bool) -> Style {
+pub fn style(theme: &Theme) -> Style {
     let mut style = Style {
         text_styles: [
             (
@@ -93,7 +95,7 @@ pub fn style(theme: &Theme, dark: bool) -> Style {
     style.spacing.menu_margin = Margin::same(4);
 
     let v = &mut style.visuals;
-    *v = if dark {
+    *v = if theme.dark {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
