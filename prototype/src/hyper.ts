@@ -98,8 +98,29 @@ export function wedgeDistance(c: Polar, theta0: number, theta1: number, rho0: nu
   return Math.acosh(Math.cosh(rho - c.rho) + 2 * Math.sinh(c.rho) * Math.sinh(rho) * s * s);
 }
 
+/**
+ * How far around (radians, either side of the camera's own angle) anything
+ * beyond radius rho0 can be and still lie within `reach` of the camera.
+ * Lets a folder with thousands of children visit only the ones in that
+ * window. The distance to a ray grows with its angle from the camera, so a
+ * bisection finds the edge.
+ */
+export function visibleSpread(c: Polar, rho0: number, reach: number): number {
+  const at = (gap: number) => wedgeDistance(c, c.theta + gap, c.theta + gap, rho0);
+  if (at(Math.PI) <= reach) return Math.PI;
+  if (at(0) > reach) return -1;
+  let lo = 0;
+  let hi = Math.PI;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (at(mid) <= reach) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
+
 /** The disk translation z ↦ (z + a) / (1 + āz), which moves 0 to a. */
-function translate(z: Disk, a: Disk): Disk {
+export function translate(z: Disk, a: Disk): Disk {
   const nx = z.x + a.x;
   const ny = z.y + a.y;
   // 1 + āz

@@ -10,7 +10,7 @@ const sliders: { key: NumberKey; label: string; min: number; max: number; step: 
   { key: "cellWidth", label: "Cell width", min: 0.6, max: 3, step: 0.1 },
   { key: "minDepth", label: "Min cell depth", min: 0.3, max: 2, step: 0.05 },
   { key: "maxDepth", label: "Max cell depth", min: 2, max: 12, step: 0.5 },
-  { key: "minShare", label: "Group below", min: 0.002, max: 0.05, step: 0.001 },
+  { key: "minCellPx", label: "Smallest cell (px)", min: 1, max: 8, step: 0.5 },
   { key: "glideBase", label: "Glide base (ms)", min: 100, max: 800, step: 10 },
   { key: "glidePerUnit", label: "Glide per unit (ms)", min: 0, max: 300, step: 10 },
   { key: "glideMax", label: "Glide max (ms)", min: 200, max: 1500, step: 50 },

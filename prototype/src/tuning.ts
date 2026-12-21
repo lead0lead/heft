@@ -19,8 +19,8 @@ export const defaults = {
   /** Shortest and longest a cell may reach outward. */
   minDepth: 0.8,
   maxDepth: 7,
-  /** Items under this share of their folder are grouped. */
-  minShare: 0.01,
+  /** Cells narrower than this on screen (px) aren't drawn; at the rim they'd only be texture. */
+  minCellPx: 3,
   /** Glide duration: a base, plus this much per unit travelled, up to a cap (ms). */
   glideBase: 280,
   glidePerUnit: 90,
@@ -33,7 +33,7 @@ export const defaults = {
 
 export type Tuning = typeof defaults;
 
-const KEY = "heft-tuning-v3";
+const KEY = "heft-tuning-v4";
 
 export const tuning: Tuning = { ...defaults, ...loadSaved() };
 

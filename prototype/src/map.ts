@@ -4,14 +4,12 @@
 
 import { nodeColor, textOn } from "./colors";
 import { formatBytes } from "./format";
-import { type Disk, type Polar, Projector, project, scaleAt, unproject, wedgeDistance } from "./hyper";
+import { type Disk, type Polar, Projector, project, scaleAt, unproject, visibleSpread, wedgeDistance } from "./hyper";
 import { type TreeNode, kidsOf, locate, placeKids } from "./layout";
 import { tuning } from "./tuning";
 
 const BACKGROUND = "#f4f2ee";
 const FONT = "system-ui, sans-serif";
-/** Cells smaller than this on screen (px) aren't drawn; at the rim they'd only be texture. */
-const MIN_CELL_PX = 2.5;
 
 interface Cell {
   node: TreeNode;
@@ -26,9 +24,11 @@ export class MapView {
   private ctx: CanvasRenderingContext2D;
   private width = 0;
   private height = 0;
-  private cx = 0;
-  private cy = 0;
+  cx = 0;
+  cy = 0;
   R = 1;
+  /** What the root is called on screen: the place ("Home", a disk), not the folder name. */
+  rootName: string | undefined;
   private widths = new Map<string, number>();
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -51,20 +51,34 @@ export class MapView {
     return { x: (x - this.cx) / this.R, y: (y - this.cy) / this.R };
   }
 
-  draw(root: TreeNode, camera: Polar, current: TreeNode | undefined, hovered: TreeNode | undefined): number {
+  /**
+   * Draws the map. With `fade` below 1 it's drawn see-through over what's
+   * already on the canvas (the disk picker, while switching between them).
+   */
+  draw(
+    root: TreeNode,
+    camera: Polar,
+    current: TreeNode | undefined,
+    hovered: TreeNode | undefined,
+    fade = 1,
+  ): number {
     const { ctx, cx, cy, R } = this;
-    ctx.clearRect(0, 0, this.width, this.height);
     ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, 0, 2 * Math.PI);
-    ctx.fillStyle = BACKGROUND;
-    ctx.fill();
+    if (fade < 1) {
+      ctx.globalAlpha = fade;
+    } else {
+      ctx.clearRect(0, 0, this.width, this.height);
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, 0, 2 * Math.PI);
+      ctx.fillStyle = BACKGROUND;
+      ctx.fill();
+    }
 
-    // Beyond this distance a cell is under MIN_CELL_PX: the disk's scale
+    // Beyond this distance a cell is under tuning.minCellPx: the disk's scale
     // falls off as about 2R·e^−d per unit, and cells are about cellWidth
     // across. The number of cells within reach grows as e^d, so this cutoff
     // decides most of the frame's cost.
-    const cutoff = Math.log((2 * R * tuning.cellWidth) / MIN_CELL_PX);
+    const cutoff = Math.log((2 * R * tuning.cellWidth) / tuning.minCellPx);
     const cells: Cell[] = [];
     const projector = new Projector(camera, cx, cy, R);
 
@@ -72,17 +86,55 @@ export class MapView {
       if (node.parent) {
         const region = wedgeDistance(camera, node.t0!, node.t1!, node.r0!);
         if (region > cutoff) return;
-        // The cell itself ends at r1; its subtree may still be near.
+        // How wide the cell looks on screen, roughly: its width at the
+        // radius nearest the camera, seen from that distance, or its
+        // (widest) outer edge, seen from its own distance, whichever is more.
+        // Pairing the outer width with the nearest distance would count a
+        // folder of thousands of hair-thin spikes as thousands of cells.
         const own = wedgeDistance(camera, node.t0!, node.t1!, node.r0!, node.r1!);
-        const extent = Math.max((node.t1! - node.t0!) * Math.sinh(node.r1!), node.r1! - node.r0!);
-        if (2 * R * Math.exp(-own) * extent >= MIN_CELL_PX) cells.push(this.polygon(node, projector));
+        const angle = node.t1! - node.t0!;
+        const nearRho = Math.min(node.r1!, Math.max(node.r0!, camera.rho));
+        const outer = wedgeDistance(camera, node.t0!, node.t1!, node.r1!, node.r1!);
+        const width = Math.max(
+          angle * Math.sinh(nearRho) * Math.exp(-own),
+          angle * Math.sinh(node.r1!) * Math.exp(-outer),
+        );
+        if (2 * R * width >= tuning.minCellPx) cells.push(this.polygon(node, projector));
       } else {
         cells.push(this.polygon(node, projector));
       }
       // All kids start at r1; if that's out of reach, so are they.
       if (node.r1! - camera.rho > cutoff) return;
       placeKids(node);
-      for (const kid of kidsOf(node)) visit(kid);
+      const kids = kidsOf(node);
+      // Nothing inside a wedge of angle Δθ ever looks wider than about
+      // R·Δθ·e^ρc on screen (its width grows as sinh ρ while its distance
+      // from the camera grows at least as fast as |ρ − ρc|). Kids come
+      // largest first, so their angles shrink: stop at the first too thin.
+      const thinnest = tuning.minCellPx / (R * Math.exp(camera.rho));
+      const visible = (kid: TreeNode) => kid.t1! - kid.t0! >= thinnest;
+      if (kids.length <= 32) {
+        for (const kid of kids) {
+          if (!visible(kid)) break;
+          visit(kid);
+        }
+      } else {
+        // A big folder (a cache, say, with thousands of files): only the
+        // kids within reach in angle can be seen.
+        const spread = visibleSpread(camera, node.r1!, cutoff);
+        if (spread < 0) return;
+        const TAU = 2 * Math.PI;
+        const base = node.t0! + ((((camera.theta - node.t0!) % TAU) + TAU) % TAU);
+        for (const shift of [-TAU, 0, TAU]) {
+          const lo = Math.max(node.t0!, base + shift - spread);
+          const hi = Math.min(node.t1!, base + shift + spread);
+          if (lo >= hi) continue;
+          for (let i = firstEndingAfter(kids, lo); i < kids.length && kids[i]!.t0! < hi; i++) {
+            if (!visible(kids[i]!)) break;
+            visit(kids[i]!);
+          }
+        }
+      }
     };
     visit(root);
 
@@ -121,7 +173,6 @@ export class MapView {
     }
 
     for (const cell of cells) this.label(cell, camera);
-    ctx.restore();
 
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, 2 * Math.PI);
@@ -136,6 +187,7 @@ export class MapView {
     ctx.moveTo(cx, cy - 6);
     ctx.lineTo(cx, cy + 6);
     ctx.stroke();
+    ctx.restore();
     return cells.length;
   }
 
@@ -189,8 +241,9 @@ export class MapView {
     const size = Math.round(11 + 5 * Math.min(1, near));
     if (deep < size * 1.3 || across < 30) return;
     const font = `${node.parent ? 500 : 600} ${size}px ${FONT}`;
-    const name = this.fit(node.n, Math.min(across, 260) * 0.85, font);
-    if (name.length < 3 && name !== node.n) return;
+    const full = node.parent ? node.n : (this.rootName ?? node.n);
+    const name = this.fit(full, Math.min(across, 260) * 0.85, font);
+    if (name.length < 3 && name !== full) return;
     const twoLines = deep > 2.8 * size;
     const x = cx + z.x * R;
     const y = cy + z.y * R;
@@ -263,4 +316,16 @@ function labelPoint(node: TreeNode, camera: Polar): Polar {
   const depth = r1 - r0;
   const rho = Math.min(r1 - 0.35 * depth, Math.max(r0 + 0.35 * depth, camera.rho));
   return { rho, theta };
+}
+
+/** Index of the first kid (kids are in angle order) whose cell ends after angle a. */
+function firstEndingAfter(kids: TreeNode[], a: number): number {
+  let lo = 0;
+  let hi = kids.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kids[mid]!.t1! <= a) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }

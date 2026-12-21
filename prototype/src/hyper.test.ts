@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Disk, type Polar, Projector, distance, follow, project, towards, unproject, wedgeDistance } from "./hyper";
+import { type Disk, type Polar, Projector, distance, follow, project, towards, unproject, visibleSpread, wedgeDistance } from "./hyper";
 import { type TreeNode, kidsOf, locate, placeKids, placeRoot } from "./layout";
 import { tuning } from "./tuning";
 
@@ -165,6 +165,23 @@ describe("cell distance", () => {
         }
       }
       expect(wedgeDistance(c, t0, t1, r0, r1)).toBeCloseTo(best, 2);
+    }
+  });
+});
+
+describe("visible spread", () => {
+  it("separates the angles within reach from those beyond", () => {
+    for (const [c, rho0] of [
+      [{ rho: 4, theta: 1 }, 5],
+      [{ rho: 9, theta: -2 }, 8.5],
+      [{ rho: 0.5, theta: 0 }, 3],
+    ] as const) {
+      const spread = visibleSpread(c, rho0, 6);
+      for (let g = 0.001; g < Math.PI; g *= 1.3) {
+        const near = wedgeDistance(c, c.theta + g, c.theta + g, rho0) <= 6;
+        if (g < spread - 1e-9) expect(near).toBe(true);
+        if (g > spread + 1e-9) expect(near).toBe(false);
+      }
     }
   });
 });

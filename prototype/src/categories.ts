@@ -72,7 +72,7 @@ function compute(node: TreeNode, context: Context): Breakdown {
   const cached = memo.get(node);
   if (cached) return cached;
   const result = empty();
-  const children = node.k === "g" ? node.members : node.c;
+  const children = node.c;
   if (children && children.length) {
     for (const child of children) {
       let ctx = context;

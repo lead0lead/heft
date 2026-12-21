@@ -1,9 +1,4 @@
-// The tree as a map in the hyperbolic plane. Each folder shows its larger
-// children as cells of their own; the rest are collected into a "small
-// items" group that behaves like a folder. Grouping depends only on a node
-// and its children, so the map never changes while you move around.
-//
-// The map is a sunburst in hyperbolic polar coordinates around the root:
+// The tree as a map in the hyperbolic plane. The map is a sunburst in hyperbolic polar coordinates around the root:
 // a cell's angle is its share of its parent's angle, and its children start
 // where it ends. Unlike a flat sunburst, a cell doesn't end at a fixed
 // radius: it reaches outward until it's at least cellWidth across. Room
@@ -16,8 +11,8 @@ import { tuning } from "./tuning";
 
 export interface ScanNode {
   n: string;
-  /** Directory, file, symlink, other; "g" is a group made here. */
-  k: "d" | "f" | "l" | "o" | "g";
+  /** Directory, file, symlink, other. */
+  k: "d" | "f" | "l" | "o";
   s: number;
   a: number;
   f?: number;
@@ -29,10 +24,8 @@ export interface ScanNode {
 
 export interface TreeNode extends ScanNode {
   parent?: TreeNode;
-  /** What the sunburst shows inside this node, largest first. */
+  /** Children with parent links set, largest first. */
   kids?: TreeNode[];
-  /** For a group: the items it stands for, largest first. */
-  members?: TreeNode[];
   /** Cached kidRanges. */
   ranges?: [number, number][];
   /** The cell: angles θ0..θ1 and radii ρ0..ρ1 around the root. */
@@ -44,69 +37,31 @@ export interface TreeNode extends ScanNode {
   placed?: boolean;
 }
 
+export interface DiskInfo {
+  name: string;
+  mount: string;
+  fs: string;
+  total: number;
+  used: number;
+}
+
 export interface ScanDocument {
   version: number;
   root: string;
   scanned_at: number;
+  disks?: DiskInfo[];
   tree: TreeNode;
 }
 
 export function kidsOf(node: TreeNode): TreeNode[] {
   if (node.kids) return node.kids;
-  const items = node.k === "g" ? node.members! : (node.c ?? []);
-  const total = items.reduce((sum, c) => sum + c.s, 0);
-  // Items arrive sorted largest first, so the small ones are a tail.
-  // Empty items (a share of 0, or anything in an empty folder) count as small.
-  let cut = items.findIndex((c) => total === 0 || c.s / total < tuning.minShare);
-  if (cut === -1) cut = items.length;
-
-  let kids: TreeNode[];
-  if (items.length - cut < 2) {
-    kids = items.slice();
-  } else if (cut > 0) {
-    const rest = items.slice(cut);
-    kids = [...items.slice(0, cut), group(`${rest.length.toLocaleString("en")} small items`, rest)];
-  } else {
-    kids = chunk(items);
-  }
+  const kids = node.c ?? [];
   for (const kid of kids) kid.parent = node;
   node.kids = kids;
   return kids;
 }
 
-/**
- * When nothing in a group is large enough to show on its own (thousands of
- * similar cache files, say), splits it by rank into chunks that each are,
- * so opening it always makes progress.
- */
-function chunk(items: TreeNode[]): TreeNode[] {
-  const most = Math.max(2, Math.floor(1 / (2 * tuning.minShare)));
-  if (items.length <= most) return items.slice();
-  const size = Math.ceil(items.length / most);
-  const chunks: TreeNode[] = [];
-  for (let i = 0; i < items.length; i += size) {
-    const part = items.slice(i, i + size);
-    const name = `Items ${(i + 1).toLocaleString("en")}–${(i + part.length).toLocaleString("en")}`;
-    chunks.push(group(name, part));
-  }
-  return chunks;
-}
-
-function group(name: string, members: TreeNode[]): TreeNode {
-  let s = 0;
-  let a = 0;
-  let f = 0;
-  let m = 0;
-  for (const c of members) {
-    s += c.s;
-    a += c.a;
-    f += c.k === "d" || c.k === "g" ? (c.f ?? 0) : 1;
-    m = Math.max(m, c.m);
-  }
-  return { n: name, k: "g", s, a, f, m, members };
-}
-
-/** Forgets grouping below `node`, after the grouping threshold changed. */
+/** Forgets the layout below `node`, after a layout setting changed. */
 export function clearLayout(node: TreeNode): void {
   if (node.kids) {
     for (const kid of node.kids) clearLayout(kid);
@@ -185,11 +140,6 @@ export function pathTo(node: TreeNode): TreeNode[] {
   return path.reverse();
 }
 
-export function isAncestor(a: TreeNode, b: TreeNode): boolean {
-  for (let n: TreeNode | undefined = b; n; n = n.parent) if (n === a) return true;
-  return false;
-}
-
 /** Each kid's share of the circle, as [start, end) fractions of its parent. */
 export function kidRanges(node: TreeNode): [number, number][] {
   if (node.ranges) return node.ranges;
@@ -206,21 +156,3 @@ export function kidRanges(node: TreeNode): [number, number][] {
   return ranges;
 }
 
-/** Where `node` sits inside `ref`: its range as fractions of ref, and how many levels down. */
-export function placeWithin(ref: TreeNode, node: TreeNode): { u0: number; u1: number; depth: number } {
-  const path = pathTo(node);
-  let i = path.indexOf(ref);
-  if (i === -1) throw new Error("node is not inside ref");
-  let u0 = 0;
-  let u1 = 1;
-  let depth = 0;
-  for (; i < path.length - 1; i++) {
-    const parent = path[i]!;
-    const child = path[i + 1]!;
-    const [a, b] = kidRanges(parent)[kidsOf(parent).indexOf(child)]!;
-    const w = u1 - u0;
-    [u0, u1] = [u0 + a * w, u0 + b * w];
-    depth++;
-  }
-  return { u0, u1, depth };
-}

@@ -33,6 +33,19 @@
         color: #4a6fa5;
         cursor: pointer;
       }
+      #path button.place {
+        color: #1d1d24;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 6px;
+        background: #f4f2ee;
+        border: 1px solid #dcd7cc;
+      }
+      #path button.place::after {
+        content: " ▾";
+        color: #6b6b75;
+        font-weight: 400;
+      }
       #stats {
         position: fixed;
         top: 12px;
@@ -147,7 +160,7 @@
     <div id="tip" hidden></div>
     <div id="tuning" hidden></div>
     <div id="breakdown"></div>
-    <div id="drop">Drag to move, throw to glide, click a cell to go there. Backspace: up. Home: back to the root. Alt+Left: back. T: tuning.</div>
+    <div id="drop">Drag to move, throw to glide, click a cell to go there. Backspace: up (at the root: all disks). Home: back to the root. Alt+Left: back. T: tuning.</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

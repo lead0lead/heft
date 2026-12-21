@@ -17,7 +17,6 @@ export function nodeColor(node: TreeNode): string {
 
 function computeColor(node: TreeNode): string {
   if (!node.parent) return "#fbfaf7";
-  if (node.k === "g") return "#d9d4c9";
   if (node.x) return "#cfd3d8";
   const { category, share } = dominant(node);
   const color = colorOf(category as Category);
