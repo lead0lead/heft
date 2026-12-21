@@ -12,7 +12,9 @@ mod theme;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use eframe::egui;
+use std::sync::Arc;
+
+use eframe::{egui, egui_wgpu};
 
 const USAGE: &str = "\
 usage: heft [folder | scan.json]
@@ -55,8 +57,22 @@ fn main() -> ExitCode {
             |n| n.to_string_lossy().into_owned(),
         )
     };
+    // egui asks an OpenGL device for WebGL2's limits, which allow no
+    // storage buffers in compute shaders, and vello can't start. Without
+    // Vulkan (a virtual display, some older GPUs) wgpu falls back to
+    // OpenGL, so heft asks for what the GPU itself supports instead.
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.device_descriptor = Arc::new(|adapter| egui_wgpu::wgpu::DeviceDescriptor {
+        label: Some("heft"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    });
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: egui_wgpu::WgpuConfiguration {
+            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_title("heft")
             .with_inner_size([1200.0, 800.0])
