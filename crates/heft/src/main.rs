@@ -1,5 +1,6 @@
 mod app;
 mod desktop;
+mod goto;
 mod gpu;
 mod info;
 mod picker;

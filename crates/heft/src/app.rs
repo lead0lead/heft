@@ -15,6 +15,7 @@ use heft_geom::{Edit, Map, ORIGIN, Polar, Settings};
 use heft_scan::{Kind, Node};
 
 use crate::desktop;
+use crate::goto;
 use crate::gpu::{self, Layer, MapGpu, Outline};
 use crate::info::{self, Action};
 use crate::picker::{self, Place, State};
@@ -135,6 +136,10 @@ pub struct App {
     applied_scheme: u8,
     /// The panel's content height last frame, to center it vertically.
     panel_height: f32,
+    /// The path bar's text while it's being edited.
+    typing: Option<String>,
+    /// A typed path waiting for its place to be on screen: the place and the names in it.
+    pending: Option<(usize, Vec<String>)>,
 }
 
 impl App {
@@ -177,6 +182,8 @@ impl App {
             scheme,
             applied_scheme: u8::MAX,
             panel_height: 0.0,
+            typing: None,
+            pending: None,
         };
         app.scan(here, &cc.egui_ctx);
         app
@@ -238,6 +245,7 @@ impl App {
                 self.places[i].state = State::Idle;
                 if i == self.here && self.view == View::Map {
                     self.set_camera(ORIGIN);
+                    self.settle(now);
                 } else if self.view == View::Picker
                     && self.fade.is_none()
                     && self.glide.is_none()
@@ -782,63 +790,86 @@ impl App {
 
     fn path_bar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let now = ui.input(|i| i.time);
+        let ctx = ui.ctx().clone();
+        if self.typing.is_none()
+            && self.confirm_trash.is_none()
+            && ui.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::L,
+                ))
+            })
+        {
+            self.start_typing(&ctx);
+        }
+        if self.typing.is_some() {
+            self.path_field(ui, now);
+            return;
+        }
         let mut target = None;
         let mut picker = false;
         let mut copy = false;
         let mut rescan = false;
+        let mut edit = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let map = match (self.view, self.map()) {
-                (View::Map, Some(map)) => map,
+                (View::Map, Some(map)) => Some(map),
                 (View::Picker, _) => {
                     ui.label(egui::RichText::new("This computer").font(style::bold(13.0)));
-                    return;
+                    None
                 }
                 (View::Map, None) => {
                     ui.label(
                         egui::RichText::new(&self.places[self.here].name).font(style::bold(13.0)),
                     );
-                    return;
+                    None
                 }
             };
-            for (k, &node) in map.path(self.current).iter().enumerate() {
-                if k == 0 {
-                    // The place's name leads out to all the disks.
-                    let text = egui::RichText::new(&self.places[self.here].name)
-                        .font(style::bold(13.0))
-                        .color(theme.text);
-                    picker = ui.link(text).on_hover_text("Show all disks").clicked();
-                    continue;
+            if let Some(map) = map {
+                for (k, &node) in map.path(self.current).iter().enumerate() {
+                    if k == 0 {
+                        picker = place_button(ui, &self.places[self.here].name, theme)
+                            .on_hover_text("Show all disks")
+                            .clicked();
+                        continue;
+                    }
+                    ui.label(egui::RichText::new("/").color(theme.text_muted));
+                    let text = egui::RichText::new(&map.entries[node].name).color(theme.text);
+                    if node == self.current {
+                        ui.label(text);
+                    } else if ui.link(text).clicked() {
+                        target = Some(node);
+                    }
                 }
-                ui.label(egui::RichText::new("/").color(theme.text_muted));
-                let text = egui::RichText::new(&map.entries[node].name).color(theme.text);
-                if node == self.current {
-                    ui.label(text);
-                } else if ui.link(text).clicked() {
-                    target = Some(node);
-                }
+                ui.label(
+                    egui::RichText::new(format_bytes(map.entries[self.current].size))
+                        .color(theme.text_muted),
+                );
+                // Copying sits with the path it copies; rescanning with the
+                // place the path starts with.
+                ui.add_space(8.0);
+                copy = ui
+                    .small_button("Copy path")
+                    .on_hover_text("Copy this path (Ctrl+C)")
+                    .clicked();
+                rescan = ui
+                    .add_enabled(self.busy.is_none(), egui::Button::new("Rescan").small())
+                    .on_hover_text(format!("Rescan {} (F5)", self.places[self.here].name))
+                    .clicked();
             }
-            ui.label(
-                egui::RichText::new(format_bytes(map.entries[self.current].size))
-                    .color(theme.text_muted),
-            );
-            // Copying sits with the path it copies; rescanning with the
-            // place the path starts with.
-            ui.add_space(8.0);
-            copy = ui
-                .small_button("Copy path")
-                .on_hover_text("Copy this path (Ctrl+C)")
-                .clicked();
-            rescan = ui
-                .add_enabled(self.busy.is_none(), egui::Button::new("Rescan").small())
-                .on_hover_text(format!("Rescan {} (F5)", self.places[self.here].name))
-                .clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(format!("{:.1} ms", self.frame_ms))
                         .small()
                         .color(theme.text_muted),
                 );
+                // The empty rest of the bar turns it into a text field, as in file managers.
+                edit = ui
+                    .allocate_response(ui.available_size(), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::Text)
+                    .on_hover_text("Type a path (Ctrl+L)")
+                    .clicked();
             });
         });
         if let Some(node) = target {
@@ -848,10 +879,152 @@ impl App {
             self.open_picker(now);
         }
         if copy {
-            self.run(Action::CopyPath, self.current, ui.ctx(), now);
+            self.run(Action::CopyPath, self.current, &ctx, now);
         }
         if rescan {
-            self.rescan(0, ui.ctx());
+            self.rescan(0, &ctx);
+        }
+        if edit {
+            self.start_typing(&ctx);
+        }
+    }
+
+    /// The folder typed paths are taken from: the one on screen.
+    fn typing_base(&self) -> PathBuf {
+        match (self.view, self.map()) {
+            (View::Map, Some(map)) => {
+                let folder = if map.entries[self.current].kind == Kind::Dir {
+                    self.current
+                } else {
+                    map.parent(self.current).unwrap_or(0)
+                };
+                self.full_path(folder)
+            }
+            _ => self.places[self.picker_focus().unwrap_or(self.here)]
+                .path
+                .clone(),
+        }
+    }
+
+    /// Turns the path bar into a text field holding the path on screen, all selected.
+    fn start_typing(&mut self, ctx: &egui::Context) {
+        let path = match (self.view, self.map()) {
+            (View::Map, Some(_)) => self.full_path(self.current),
+            _ => self.typing_base(),
+        };
+        let text = path.display().to_string();
+        let id = path_field_id();
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(
+                &text,
+            )));
+        state.store(ctx, id);
+        ctx.memory_mut(|m| m.request_focus(id));
+        self.typing = Some(text);
+    }
+
+    /// The path bar as a text field. Enter goes there, Tab finishes a
+    /// folder name, and Escape or clicking elsewhere puts the path back.
+    fn path_field(&mut self, ui: &mut egui::Ui, now: f64) {
+        let id = path_field_id();
+        let ctx = ui.ctx().clone();
+        let base = self.typing_base();
+        let text = self.typing.as_mut().unwrap();
+        if ui.memory(|m| m.has_focus(id))
+            && ui.input(|i| i.key_pressed(egui::Key::Tab))
+            && let Some(done) = goto::complete(text, &base)
+        {
+            *text = done;
+            if let Some(mut state) = egui::TextEdit::load_state(&ctx, id) {
+                let end = egui::text::CCursor::end_of_str(text);
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text_selection::CCursorRange::one(end)));
+                state.store(&ctx, id);
+            }
+        }
+        let response = egui::TextEdit::singleline(text)
+            .id(id)
+            .lock_focus(true)
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(6, 1))
+            .show(ui)
+            .response;
+        if !response.lost_focus() {
+            return;
+        }
+        // Taken here, so the map doesn't also act on them (Enter opens,
+        // Escape leaves the picker).
+        let (enter, _) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            )
+        });
+        if !enter {
+            self.typing = None;
+            return;
+        }
+        let typed = text.clone();
+        match self.go_to_typed(&typed, now, &ctx) {
+            Ok(()) => self.typing = None,
+            Err(e) => {
+                self.toast(e, now);
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
+    }
+
+    /// Goes to a typed path: a glide within the place on screen, or out
+    /// through the picker to the place it's in (scanning that first if
+    /// needed). A folder in no place at all becomes a place of its own.
+    fn go_to_typed(&mut self, typed: &str, now: f64, ctx: &egui::Context) -> Result<(), String> {
+        let path = goto::expand(typed, &self.typing_base());
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Err(format!("There's nothing at {}", path.display()));
+        }
+        let (i, names) = match goto::locate(&self.places, &path) {
+            Some(found) => found,
+            None => (picker::add(&mut self.places, &path), Vec::new()),
+        };
+        self.pending = Some((i, names));
+        match (self.view, self.map()) {
+            (View::Map, Some(_)) if i == self.here => self.settle(now),
+            (View::Map, Some(_)) => self.open_picker(now),
+            (View::Map, None) => {
+                self.here = i;
+                if self.places[i].map.is_some() {
+                    self.set_camera(ORIGIN);
+                    self.settle(now);
+                } else {
+                    self.scan(i, ctx);
+                }
+            }
+            (View::Picker, _) => self.enter(i, now),
+        }
+        Ok(())
+    }
+
+    /// Once the place a typed path is in is on screen, glides to the path,
+    /// or as near as the last scan knows.
+    fn settle(&mut self, now: f64) {
+        let Some((i, names)) = self.pending.take() else {
+            return;
+        };
+        let Some(map) = self.map().filter(|_| i == self.here) else {
+            return;
+        };
+        let node = map.find(&names);
+        let missing = (map.path(node).len() - 1 < names.len())
+            .then(|| names[map.path(node).len() - 1].clone());
+        self.go_to(node, now);
+        if let Some(name) = missing {
+            self.toast(
+                format!("“{name}” isn't in the last scan; rescan to see it"),
+                now,
+            );
         }
     }
 
@@ -888,6 +1061,9 @@ impl App {
                 self.fade = None;
                 if into_map {
                     self.view = View::Map;
+                    self.settle(now);
+                } else if let Some((i, _)) = self.pending {
+                    self.enter(i, now);
                 } else {
                     self.glide_to(ORIGIN, now, None);
                 }
@@ -1419,6 +1595,40 @@ impl App {
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
+}
+
+fn path_field_id() -> egui::Id {
+    egui::Id::unique("path field")
+}
+
+/// The place's name at the start of the path, with a chevron: it switches places.
+fn place_button(ui: &mut egui::Ui, name: &str, theme: &Theme) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), style::bold(13.0), theme.text);
+    let size = vec2(galley.size().x + 15.0, galley.size().y);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    let text_end = rect.left() + galley.size().x;
+    painter.galley(rect.left_top(), galley, theme.text);
+    let c = pos2(rect.right() - 5.0, rect.center().y + 0.5);
+    let stroke = egui::Stroke::new(1.4, theme.text);
+    painter.line(
+        vec![
+            c + vec2(-3.5, -1.75),
+            c + vec2(0.0, 1.75),
+            c + vec2(3.5, -1.75),
+        ],
+        stroke,
+    );
+    if response.hovered() {
+        let y = rect.bottom() - 0.5;
+        painter.line_segment(
+            [pos2(rect.left(), y), pos2(text_end, y)],
+            egui::Stroke::new(1.0, theme.text),
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn ease_in_out(t: f64) -> f64 {

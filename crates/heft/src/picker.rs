@@ -70,6 +70,24 @@ pub fn places(root: &Path, root_name: &str, drives: Vec<Drive>) -> (Vec<Place>, 
     (list, here)
 }
 
+/// Adds a folder that isn't inside any place as a place of its own; returns its index.
+pub fn add(places: &mut Vec<Place>, path: &Path) -> usize {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    places.push(Place {
+        name,
+        path: path.to_owned(),
+        space: None,
+        map: None,
+        state: State::Idle,
+        at: ORIGIN,
+    });
+    arrange(places);
+    places.len() - 1
+}
+
 /// Spaces the discs evenly around the middle, far enough out that
 /// neighbouring rings don't touch.
 fn arrange(places: &mut [Place]) {
