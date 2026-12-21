@@ -155,6 +155,40 @@ pub fn prefers_dark() -> Option<bool> {
     }
 }
 
+/// The desktop's accent color, from the portal's appearance setting, which
+/// gives it as three fractions; any outside 0 to 1 means there's none.
+pub fn accent_color() -> Option<[u8; 3]> {
+    let output = Command::new("busctl")
+        .args([
+            "--user",
+            "call",
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "ReadOne",
+            "ss",
+            "org.freedesktop.appearance",
+            "accent-color",
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    parse_accent(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The reply looks like "v (ddd) 0.905882 0.611765 0.996078".
+fn parse_accent(reply: &str) -> Option<[u8; 3]> {
+    let channels: Vec<f64> = reply
+        .split_whitespace()
+        .skip(2)
+        .map(|v| v.parse().ok().filter(|v| (0.0..=1.0).contains(v)))
+        .collect::<Option<_>>()?;
+    match channels[..] {
+        [r, g, b] => Some([r, g, b].map(|v| (v * 255.0).round() as u8)),
+        _ => None,
+    }
+}
+
 /// Moves an item to the desktop's trash (the freedesktop trash, through
 /// gio), returning its trash entry for an undo. Only inside the places a
 /// person keeps their own files, and never a whole place.
@@ -240,6 +274,16 @@ mod tests {
                 .unwrap_err()
                 .contains("whole place")
         );
+    }
+
+    #[test]
+    fn reads_the_accent_color_and_ignores_an_unset_one() {
+        assert_eq!(
+            parse_accent("v (ddd) 0.905882 0.611765 0.996078\n"),
+            Some([231, 156, 254])
+        );
+        assert_eq!(parse_accent("v (ddd) -1 -1 -1"), None);
+        assert_eq!(parse_accent(""), None);
     }
 
     #[test]

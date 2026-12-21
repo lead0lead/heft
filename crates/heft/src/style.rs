@@ -118,7 +118,7 @@ pub fn style(theme: &Theme) -> Style {
     v.extreme_bg_color = theme.disk;
     v.faint_bg_color = theme.disk;
     v.selection.bg_fill = theme.rim;
-    v.selection.stroke = Stroke::new(1.0, theme.text);
+    v.selection.stroke = Stroke::new(1.0, theme.accent);
 
     let radius = CornerRadius::same(6);
     let w = &mut v.widgets;

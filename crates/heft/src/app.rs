@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
@@ -142,6 +142,8 @@ pub struct App {
     /// The desktop's light or dark preference as last read (0 unknown, 1 dark, 2 light).
     scheme: Arc<AtomicU8>,
     applied_scheme: u8,
+    /// The desktop's accent color as 0x1rrggbb, or 0 for none.
+    accent: Arc<AtomicU32>,
     /// The panel's content height last frame, to center it vertically.
     panel_height: f32,
     /// The path bar's text while it's being edited.
@@ -164,7 +166,7 @@ pub struct App {
     custom: Option<Theme>,
     /// What egui was last set up with: the theme file's theme (or none),
     /// and the font family.
-    applied: Option<(Option<Theme>, Option<String>)>,
+    applied: Option<(Option<Theme>, Option<String>, u32)>,
     /// A problem reading theme.toml, waiting to be shown.
     theme_problem: Option<String>,
     themes: (Sender<ThemeFile>, Receiver<ThemeFile>),
@@ -191,7 +193,12 @@ impl App {
         let themes = channel();
         watch_theme(themes.0.clone(), cc.egui_ctx.clone());
         let scheme = Arc::new(AtomicU8::new(scheme_code(desktop::prefers_dark())));
-        watch_scheme(Arc::clone(&scheme), cc.egui_ctx.clone());
+        let accent = Arc::new(AtomicU32::new(accent_code(desktop::accent_color())));
+        watch_desktop(
+            Arc::clone(&scheme),
+            Arc::clone(&accent),
+            cc.egui_ctx.clone(),
+        );
         let (places, here) = picker::places(&root, &name, heft_scan::list_disks());
         let mut app = App {
             gpu,
@@ -221,6 +228,7 @@ impl App {
             confirm_trash: None,
             scheme,
             applied_scheme: u8::MAX,
+            accent,
             panel_height: 0.0,
             typing: None,
             pending: None,
@@ -836,9 +844,10 @@ impl App {
             });
         }
         let font = self.custom.as_ref().and_then(|t| t.font.clone());
-        let wanted = (self.custom.clone(), font.clone());
+        let accent = self.accent.load(Ordering::Relaxed);
+        let wanted = (self.custom.clone(), font.clone(), accent);
         if self.applied.as_ref() != Some(&wanted) {
-            if self.applied.as_ref().is_some_and(|(_, f)| *f != font) {
+            if self.applied.as_ref().is_some_and(|(_, f, _)| *f != font) {
                 style::load_fonts(ctx, font.as_deref());
             }
             match &self.custom {
@@ -852,8 +861,8 @@ impl App {
                     ctx.set_theme(mode);
                 }
                 None => {
-                    ctx.set_style_of(egui::Theme::Light, style::style(&Theme::light()));
-                    ctx.set_style_of(egui::Theme::Dark, style::style(&Theme::dark()));
+                    ctx.set_style_of(egui::Theme::Light, style::style(&self.built_in(false)));
+                    ctx.set_style_of(egui::Theme::Dark, style::style(&self.built_in(true)));
                     // Picked up again from the desktop just below.
                     self.applied_scheme = u8::MAX;
                 }
@@ -872,11 +881,19 @@ impl App {
                 _ => egui::ThemePreference::System,
             });
         }
-        if ctx.theme() == egui::Theme::Dark {
-            Theme::dark()
-        } else {
-            Theme::light()
+        self.built_in(ctx.theme() == egui::Theme::Dark)
+    }
+
+    /// heft's own light or dark theme, with the desktop's accent when it has
+    /// one. A theme.toml sets its own accent, so this is only for these.
+    fn built_in(&self, dark: bool) -> Theme {
+        let mut theme = if dark { Theme::dark() } else { Theme::light() };
+        let accent = self.accent.load(Ordering::Relaxed);
+        if accent != 0 {
+            theme.accent =
+                Color32::from_rgb((accent >> 16) as u8, (accent >> 8) as u8, accent as u8);
         }
+        theme
     }
 
     /// The preview for a file, once loaded; asked for only after the panel
@@ -2162,14 +2179,22 @@ fn watch_theme(send: Sender<ThemeFile>, ctx: egui::Context) {
     });
 }
 
-/// Follows the desktop's light/dark setting while heft runs. A plain poll:
-/// it's one small D-Bus call every few seconds.
-fn watch_scheme(scheme: Arc<AtomicU8>, ctx: egui::Context) {
+fn accent_code(accent: Option<[u8; 3]>) -> u32 {
+    accent.map_or(0, |[r, g, b]| {
+        1 << 24 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+    })
+}
+
+/// Follows the desktop's light/dark setting and accent color while heft
+/// runs. A plain poll: two small D-Bus calls every few seconds.
+fn watch_desktop(scheme: Arc<AtomicU8>, accent: Arc<AtomicU32>, ctx: egui::Context) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3));
             let now = scheme_code(desktop::prefers_dark());
-            if scheme.swap(now, Ordering::Relaxed) != now {
+            let changed = scheme.swap(now, Ordering::Relaxed) != now;
+            let now = accent_code(desktop::accent_color());
+            if accent.swap(now, Ordering::Relaxed) != now || changed {
                 ctx.request_repaint();
             }
         }
