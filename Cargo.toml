@@ -21,3 +21,11 @@ tempfile = "3"
 [profile.release]
 opt-level = 3
 incremental = true
+
+# Published binaries: `cargo build --profile dist`.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+incremental = false
+strip = true

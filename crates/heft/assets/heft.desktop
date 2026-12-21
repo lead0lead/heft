@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=heft
+GenericName=Disk Usage Analyzer
+Comment=See what takes up space on your disks, as a map you can move around
+Exec=heft %f
+Icon=heft
+Terminal=false
+Categories=System;Filesystem;
+Keywords=disk;usage;space;storage;analyzer;size;folder;
+StartupWMClass=heft
