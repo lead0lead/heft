@@ -3,6 +3,7 @@
 //! (rescan, trash, undo) happen on other threads; maps are shared so the
 //! window keeps drawing them meanwhile.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -140,6 +141,11 @@ pub struct App {
     typing: Option<String>,
     /// A typed path waiting for its place to be on screen: the place and the names in it.
     pending: Option<(usize, Vec<String>)>,
+    /// The first-run hint, until someone has tried two ways of moving or dismissed it.
+    hint: bool,
+    tried: HashSet<&'static str>,
+    /// The list of gestures and keys behind "?".
+    help: bool,
 }
 
 impl App {
@@ -184,6 +190,9 @@ impl App {
             panel_height: 0.0,
             typing: None,
             pending: None,
+            hint: hint_marker().is_some_and(|m| !m.exists()),
+            tried: HashSet::new(),
+            help: false,
         };
         app.scan(here, &cc.egui_ctx);
         app
@@ -638,6 +647,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE.fill(theme.background))
             .show(ui, |ui| self.map_view(ui, frame, &theme));
         self.show_toast(ui, &theme);
+        self.show_help(ui, &theme);
         self.confirm(ui.ctx(), &theme);
     }
 }
@@ -1402,6 +1412,7 @@ impl App {
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
 
         if response.drag_started() {
+            self.tried("drag");
             self.glide = None;
             self.fling = None;
             self.drag_last = pointer.map(|p| screen.disk(p.x, p.y));
@@ -1430,6 +1441,7 @@ impl App {
         if response.clicked()
             && let Some(hit) = pointer.and_then(|p| self.hit(screen, p))
         {
+            self.tried("click");
             match self.view {
                 View::Map => self.go_to(hit, now),
                 View::Picker => self.enter(hit, now),
@@ -1449,6 +1461,7 @@ impl App {
             if scroll != Vec2::ZERO {
                 let to = Disk::new((scroll.x / screen.r) as f64, (scroll.y / screen.r) as f64);
                 if inside(to) {
+                    self.tried("scroll");
                     self.glide = None;
                     self.fling = None;
                     let camera = self.camera_now();
@@ -1463,24 +1476,11 @@ impl App {
                     let into = self.pinch > 0.0;
                     self.pinch = 0.0;
                     self.last_step = now;
-                    match (self.view, into) {
-                        (View::Map, true) => {
-                            let map = self.map().unwrap();
-                            let target = self
-                                .hovered
-                                .filter(|&h| h != self.current)
-                                .or_else(|| map.children(self.current).next());
-                            if let Some(t) = target {
-                                self.go_to(t, now);
-                            }
-                        }
-                        (View::Map, false) => self.step_out(now),
-                        (View::Picker, true) => {
-                            if let Some(i) = self.picker_focus() {
-                                self.enter(i, now);
-                            }
-                        }
-                        (View::Picker, false) => {}
+                    self.tried("pinch");
+                    if into {
+                        self.step_in(now);
+                    } else {
+                        self.step_out(now);
                     }
                 }
             }
@@ -1490,11 +1490,37 @@ impl App {
         if self.confirm_trash.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
             return;
         }
+        let typed = |i: &egui::InputState, keys: &[&str]| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Text(t) if keys.contains(&t.as_str())))
+        };
+        let (help, deeper, higher) = ui.input(|i| {
+            (
+                typed(i, &["?"]),
+                typed(i, &["+", "="]),
+                typed(i, &["-", "−"]),
+            )
+        });
+        if help {
+            self.help = !self.help;
+            self.dismiss_hint();
+        }
+        if self.help && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.help = false;
+        }
+        if deeper {
+            self.step_in(now);
+        }
+        if higher {
+            self.step_out(now);
+        }
         let (up, home, back, open, trash, rescan, copy, escape) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::ArrowUp),
                 i.key_pressed(egui::Key::Home),
-                i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft),
+                (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                    || i.pointer.button_pressed(egui::PointerButton::Extra1),
                 i.key_pressed(egui::Key::Enter),
                 i.key_pressed(egui::Key::Delete),
                 i.key_pressed(egui::Key::F5),
@@ -1541,9 +1567,142 @@ impl App {
 
     /// Up one level, and from the root out to the disk picker.
     fn step_out(&mut self, now: f64) {
+        if self.view == View::Picker {
+            return;
+        }
         match self.map().and_then(|m| m.parent(self.current)) {
             Some(p) => self.go_to(p, now),
             None => self.open_picker(now),
+        }
+    }
+
+    /// Into what's under the pointer, or else the largest thing here; in
+    /// the picker, into the place under the pointer or in the middle.
+    fn step_in(&mut self, now: f64) {
+        if self.view == View::Picker {
+            if let Some(i) = self.picker_focus() {
+                self.enter(i, now);
+            }
+            return;
+        }
+        let Some(map) = self.map() else { return };
+        let target = self
+            .hovered
+            .filter(|&h| h != self.current)
+            .or_else(|| map.children(self.current).next());
+        if let Some(t) = target {
+            self.go_to(t, now);
+        }
+    }
+
+    /// Counts a way of moving around; two are enough to retire the hint.
+    fn tried(&mut self, how: &'static str) {
+        if self.hint {
+            self.tried.insert(how);
+            if self.tried.len() >= 2 {
+                self.dismiss_hint();
+            }
+        }
+    }
+
+    /// Retires the first-run hint for good.
+    fn dismiss_hint(&mut self) {
+        if !self.hint {
+            return;
+        }
+        self.hint = false;
+        if let Some(marker) = hint_marker() {
+            let _ = marker.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(marker, "");
+        }
+    }
+
+    /// The "?" button in the corner, the list of gestures and keys above
+    /// it, and the first-run hint along the bottom (when no toast needs
+    /// the spot).
+    fn show_help(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let ctx = ui.ctx().clone();
+        let round = egui::Button::new(
+            egui::RichText::new("?")
+                .font(style::bold(13.0))
+                .color(theme.text_muted),
+        )
+        .min_size(vec2(28.0, 28.0))
+        .corner_radius(6);
+        let clicked = egui::Area::new(egui::Id::unique("help button"))
+            .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -14.0))
+            .show(&ctx, |ui| {
+                ui.add(round)
+                    .on_hover_text("Gestures and keys (?)")
+                    .clicked()
+            })
+            .inner;
+        if clicked {
+            self.help = !self.help;
+            self.dismiss_hint();
+        }
+        if self.help {
+            egui::Area::new(egui::Id::unique("help"))
+                .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -52.0))
+                .show(&ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(theme.disk)
+                        .stroke(egui::Stroke::new(1.0, theme.rim))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(14, 12))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("Getting around").font(style::bold(13.0)));
+                            ui.add_space(4.0);
+                            egui::Grid::new("help keys")
+                                .num_columns(2)
+                                .spacing(vec2(16.0, 4.0))
+                                .show(ui, |ui| {
+                                    for (what, does) in HELP {
+                                        ui.label(egui::RichText::new(*what).size(12.0));
+                                        ui.label(
+                                            egui::RichText::new(*does)
+                                                .size(12.0)
+                                                .color(theme.text_muted),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                });
+        }
+
+        let blocked = self.toast.is_some() || self.busy.is_some() || self.help;
+        let ready = self.map().is_some() || self.view == View::Picker;
+        if !self.hint || blocked || !ready {
+            return;
+        }
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("hint"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -18.0))
+            .show(&ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(theme.text)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin { left: 14, right: 10, top: 8, bottom: 8 })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            ui.label(
+                                egui::RichText::new(
+                                    "Drag or scroll to explore. Click a folder to go there. Pinch to step in and out.",
+                                )
+                                .color(theme.disk),
+                            );
+                            let button = egui::Button::new(egui::RichText::new("Got it").color(theme.text))
+                                .fill(theme.disk)
+                                .stroke(egui::Stroke::NONE)
+                                .corner_radius(6);
+                            close = ui.add(button).clicked();
+                        });
+                    });
+            });
+        if close {
+            self.dismiss_hint();
         }
     }
 
@@ -1586,6 +1745,39 @@ impl App {
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
+}
+
+/// The gestures and keys behind "?".
+const HELP: &[(&str, &str)] = &[
+    ("Drag, or two-finger scroll", "Move around the map"),
+    ("Throw", "Keep gliding"),
+    ("Click", "Go to that folder or file"),
+    ("Pinch, Ctrl+wheel, + and −", "One level in or out"),
+    ("Backspace or ↑", "Up to the parent; at the top, all disks"),
+    ("The name at the top left", "All disks"),
+    ("Home", "Back to the top of this disk"),
+    ("Alt+←, mouse back button", "Back"),
+    ("Ctrl+L, or the empty path bar", "Type a path"),
+    (
+        "Right-click",
+        "Open, show in folder, terminal, copy path, rescan, trash",
+    ),
+    (
+        "Enter / Delete",
+        "Open / move to trash what's under the crosshair",
+    ),
+    ("Ctrl+C", "Copy its path"),
+    ("F5", "Rescan this place"),
+    ("Escape", "In all disks: back to where you were"),
+];
+
+/// Marks that the first-run hint has been seen: a file in heft's state folder.
+fn hint_marker() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|h| h.join(".local/state")))?;
+    Some(state.join("heft/hint-seen"))
 }
 
 fn path_field_id() -> egui::Id {
