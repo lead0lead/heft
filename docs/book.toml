@@ -1,0 +1,13 @@
+[book]
+title = "heft"
+description = "See what takes up space on your disks, as a map you can move around"
+authors = ["lead0lead"]
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/lead0lead/heft"
+edit-url-template = "https://github.com/lead0lead/heft/edit/main/docs/{path}"
+site-url = "/heft/"
+default-theme = "light"
+preferred-dark-theme = "navy"

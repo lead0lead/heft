@@ -1,0 +1,113 @@
+.TH HEFT 1 2026-12-21 "heft 0.1.0" "User Commands"
+.SH NAME
+heft \- see what takes up space on your disks, as a map
+.SH SYNOPSIS
+.B heft
+.RI [ folder | scan.json ]
+.br
+.B heft-scan
+.RI [ options ]
+.I folder
+.SH DESCRIPTION
+.B heft
+scans a folder, your home folder by default, and draws it as a map in the
+hyperbolic plane: the folder is a disc in the middle, what it holds is
+around it, and each cell's angle is its share of the space. Everything
+stays on the map; parts further away get smaller toward the rim. Colors
+show the kind of file: video, images, audio, documents, archives, apps,
+caches, trash and other.
+.PP
+The map grows while the scan runs. The panel on the right describes what
+is under the crosshair in the middle and has its actions. The place name
+at the start of the path opens the disk picker, with your home folder and
+each disk.
+.PP
+A
+.I .json
+file is a scan saved by
+.BR heft-scan ,
+shown as it was saved.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH MOVING AROUND
+.TP
+Drag, or two-finger scroll
+Move the map. Let go while moving to throw it.
+.TP
+Click
+Glide to that folder or file.
+.TP
+Pinch, Ctrl+wheel, + and \-
+One level in or out. Out from the top opens the disk picker.
+.TP
+Backspace or Up
+Up to the parent; at the top, the disk picker.
+.TP
+Home
+Back to the top of this place.
+.TP
+Alt+Left, mouse back button
+Back.
+.TP
+Ctrl+L, or a click on the empty path bar
+Type a path. Tab completes folder names, Enter goes there, Escape cancels.
+.TP
+?
+Show all gestures and keys.
+.SH ACTIONS
+These act on what is under the crosshair; the right-click menu and the
+panel have them too.
+.TP
+Enter
+Open it with the default app.
+.TP
+Delete
+Move it to the trash, after asking. Undo puts it back.
+.TP
+Ctrl+C
+Copy its path.
+.TP
+F5
+Rescan this place.
+.SH HEFT-SCAN
+.B heft-scan
+scans a folder without a window and writes what it found as JSON, for
+example on a server, to look at with heft elsewhere:
+.PP
+.RS
+heft-scan -o scan.json /srv
+.br
+heft scan.json
+.RE
+.TP
+.BI \-o " file"
+Write to
+.I file
+instead of standard output.
+.TP
+.B \-\-cross-mounts
+Also scan folders on other filesystems (by default, a scan stays on the
+filesystem it starts on).
+.SH FILES
+.TP
+.I ~/.config/heft/theme.toml
+A theme: colors by slot name, file types under
+.BR [categories] ,
+and optionally
+.B base16 =
+a base16 scheme file to start from. heft reloads it when it changes.
+Without it, heft follows the desktop's light or dark setting and accent
+color.
+.TP
+.I ~/.local/state/heft/hint-seen
+Present once the first-run hint has been dismissed.
+.SH SEE ALSO
+.BR du (1),
+.BR ncdu (1)
+.PP
+The guide: https://lead0lead.github.io/heft/

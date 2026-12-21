@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to heft. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and heft uses
+[semantic versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0]
+
+The first release.
+
+### Added
+
+- A map of a folder's disk use in the hyperbolic plane: the folder on
+  screen sits large in the middle, with its parents and siblings around
+  it, getting smaller toward the rim. Each cell's angle is its share of
+  the space; its color is the kind of file that fills it.
+- Moving around by dragging, throwing, two-finger scrolling, clicking a
+  folder to glide there, pinching (or Ctrl+wheel, `+` and `-`) one level
+  in or out, and keys for up, back and home.
+- The map grows while the scan runs.
+- A panel with what's under the crosshair: size, share, file count, the
+  kinds of files in it, a preview for images, and its actions.
+- Open, open with, show in folder, terminal here, copy path, rescan, and
+  move to the trash with a confirmation and undo.
+- A disk picker with the home folder and each disk, with their used and
+  free space.
+- An editable path bar (Ctrl+L) with Tab completion.
+- A note in the panel when a folder on screen changed on disk since the
+  scan.
+- Light and dark themes that follow the desktop, its accent color, and
+  `~/.config/heft/theme.toml` for your own colors or a base16 scheme,
+  reloaded as you edit it.
+- `heft-scan`, which writes a scan as JSON, and `heft scan.json` to look
+  at it on another machine.
+- A first-run hint and a `?` list of gestures and keys.
