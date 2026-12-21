@@ -126,7 +126,6 @@ pub struct App {
     drag_last: Option<Disk>,
     pinch: f32,
     last_step: f64,
-    frame_ms: f32,
     /// The cell (or place, in the picker) a right-click menu was opened for.
     menu_node: Option<usize>,
     toast: Option<Toast>,
@@ -213,7 +212,6 @@ impl App {
             drag_last: None,
             pinch: 0.0,
             last_step: 0.0,
-            frame_ms: 0.0,
             menu_node: None,
             toast: None,
             scans: channel(),
@@ -1078,20 +1076,19 @@ impl App {
                     egui::RichText::new(format_bytes(map.entries[self.current].size))
                         .color(theme.text_muted),
                 );
-                // Rescanning sits with the place the path starts with.
-                ui.add_space(8.0);
-                rescan = ui
-                    .add_enabled(self.busy.is_none(), egui::Button::new("Rescan").small())
-                    .on_hover_text(format!("Rescan {} (F5)", self.places[self.here].name))
-                    .clicked();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(format!("{:.1} ms", self.frame_ms))
-                        .small()
-                        .color(theme.text_muted),
-                );
                 let place = &self.places[self.here];
+                if self.view == View::Map && place.map.is_some() {
+                    let scanning = matches!(place.state, State::Scanning);
+                    rescan = ui
+                        .add_enabled(
+                            self.busy.is_none() && !scanning,
+                            egui::Button::new("Rescan"),
+                        )
+                        .on_hover_text(format!("Rescan {} (F5)", place.name))
+                        .clicked();
+                }
                 if let (State::Scanning, Some(map)) = (&place.state, &place.map) {
                     let files = info::group_digits(map.entries[0].files);
                     ui.label(
@@ -1340,7 +1337,6 @@ impl App {
             ui.ctx().request_repaint();
         }
 
-        let started = Instant::now();
         let moving = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
         let settled = !moving && self.fade.is_none();
         let picture = (self.view == View::Picker || self.fade.is_some()).then(|| {
@@ -1461,7 +1457,6 @@ impl App {
         let stroke = egui::Stroke::new(1.0, theme.accent);
         painter.line_segment([center - vec2(6.0, 0.0), center + vec2(6.0, 0.0)], stroke);
         painter.line_segment([center - vec2(0.0, 6.0), center + vec2(0.0, 6.0)], stroke);
-        self.frame_ms = 0.9 * self.frame_ms + 0.1 * started.elapsed().as_secs_f32() * 1000.0;
     }
 
     /// The picker's spokes and text, over the rings the GPU drew. Each line
