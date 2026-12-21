@@ -15,6 +15,8 @@ use heft_geom::hyper::{Disk, distance, follow, project, towards, unproject};
 use heft_geom::{Edit, Map, ORIGIN, Polar, Settings};
 use heft_scan::{Kind, Node};
 
+use notify::Watcher;
+
 use crate::desktop;
 use crate::goto;
 use crate::gpu::{self, Layer, MapGpu, Outline};
@@ -170,6 +172,17 @@ pub struct App {
     /// A problem reading theme.toml, waiting to be shown.
     theme_problem: Option<String>,
     themes: (Sender<ThemeFile>, Receiver<ThemeFile>),
+    /// Watches the folder on screen and its subfolders for changes made
+    /// outside heft (see `watch`).
+    watcher: Option<notify::RecommendedWatcher>,
+    watched: Vec<PathBuf>,
+    watched_for: Option<PathBuf>,
+    disk_changes: Receiver<PathBuf>,
+    /// Folders where something changed since the scan.
+    changed: HashSet<PathBuf>,
+    /// heft's own trash, undo and rescans also change the disk; changes
+    /// reported until then are taken to be those.
+    quiet_until: f64,
 }
 
 /// What's in theme.toml now: a theme, no file, or a problem with it.
@@ -191,6 +204,26 @@ impl App {
             custom.as_ref().and_then(|t| t.font.as_deref()),
         );
         let themes = channel();
+        let (send_change, disk_changes) = channel();
+        let ctx = cc.egui_ctx.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            // Reading a file, or touching its times, doesn't change its size.
+            if matches!(
+                event.kind,
+                notify::EventKind::Access(_)
+                    | notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
+            ) {
+                return;
+            }
+            for path in event.paths {
+                if let Some(folder) = path.parent() {
+                    let _ = send_change.send(folder.to_owned());
+                }
+            }
+            ctx.request_repaint();
+        })
+        .ok();
         watch_theme(themes.0.clone(), cc.egui_ctx.clone());
         let scheme = Arc::new(AtomicU8::new(scheme_code(desktop::prefers_dark())));
         let accent = Arc::new(AtomicU32::new(accent_code(desktop::accent_color())));
@@ -243,6 +276,12 @@ impl App {
             applied: None,
             theme_problem,
             themes,
+            watcher,
+            watched: Vec::new(),
+            watched_for: None,
+            disk_changes,
+            changed: HashSet::new(),
+            quiet_until: 0.0,
         };
         app.scan(here, &cc.egui_ctx);
         app
@@ -388,6 +427,7 @@ impl App {
     /// Puts a place's map on screen, centered on its root, fading in over the picker.
     fn show(&mut self, i: usize, now: f64) {
         self.here = i;
+        self.changed.clear();
         self.glide = None;
         self.fling = None;
         self.hovered = None;
@@ -465,7 +505,7 @@ impl App {
                 return self.toast("Path copied", now);
             }
             Action::Rescan | Action::MoveToTrash if self.still_scanning(now) => return,
-            Action::Rescan => return self.rescan(node, ctx),
+            Action::Rescan => return self.rescan(self.folder_of(node), ctx),
             Action::MoveToTrash => {
                 self.confirm_trash = Some(node);
                 return;
@@ -605,6 +645,8 @@ impl App {
     /// at the same folder in it, or as near as still exists.
     fn finished(&mut self, place: usize, edited: Edited, now: f64) {
         self.busy = None;
+        self.changed.clear();
+        self.quiet_until = now + 2.0;
         match edited {
             Edited::Done {
                 map,
@@ -738,6 +780,18 @@ impl eframe::App for App {
         }
 
         let theme = self.apply_theme(ui.ctx(), now);
+        while let Ok(folder) = self.disk_changes.try_recv() {
+            if now > self.quiet_until {
+                self.changed.insert(folder);
+            }
+        }
+        let settled = self.glide.is_none()
+            && self.fling.is_none()
+            && self.drag_last.is_none()
+            && self.fade.is_none();
+        if self.view == View::Map && self.map().is_some() && settled {
+            self.watch();
+        }
 
         egui::Panel::top("path")
             .frame(
@@ -820,6 +874,7 @@ impl App {
             root_name: &self.places[self.here].name,
             path: &path,
             preview: preview.as_ref(),
+            changed: self.changed_here(),
         };
         if let Some(action) = info::panel(ui, &item, theme) {
             self.run(action, node, ui.ctx(), now);
@@ -1135,17 +1190,60 @@ impl App {
         }
     }
 
+    /// A folder itself, or the folder holding a file.
+    fn folder_of(&self, node: usize) -> usize {
+        let map = self.map().unwrap();
+        if map.entries[node].kind == Kind::Dir {
+            node
+        } else {
+            map.parent(node).unwrap_or(0)
+        }
+    }
+
+    /// Watches the folder on screen and its subfolders (each on its own,
+    /// not everything below), so a change a level or two down shows in the
+    /// panel. Watching the whole place would mean a watch per folder, over
+    /// a hundred thousand in a home folder. Big folders get their largest
+    /// 256 subfolders watched.
+    fn watch(&mut self) {
+        let Some(map) = self.map().cloned() else {
+            return;
+        };
+        let folder = self.folder_of(self.current);
+        let path = self.full_path(folder);
+        if self.watched_for.as_ref() == Some(&path) {
+            return;
+        }
+        let mut list = vec![path.clone()];
+        list.extend(
+            map.children(folder)
+                .filter(|&c| map.entries[c].kind == Kind::Dir && !map.entries[c].mount_point)
+                .take(256)
+                .map(|c| path.join(&map.entries[c].name)),
+        );
+        let Some(watcher) = &mut self.watcher else {
+            return;
+        };
+        for old in self.watched.drain(..) {
+            let _ = watcher.unwatch(&old);
+        }
+        for new in &list {
+            let _ = watcher.watch(new, notify::RecursiveMode::NonRecursive);
+        }
+        self.watched = list;
+        self.watched_for = Some(path);
+    }
+
+    /// Whether something changed on disk in the folder on screen since the scan.
+    fn changed_here(&self) -> bool {
+        let folder = self.full_path(self.folder_of(self.current));
+        self.changed.iter().any(|c| c.starts_with(&folder))
+    }
+
     /// The folder typed paths are taken from: the one on screen.
     fn typing_base(&self) -> PathBuf {
         match (self.view, self.map()) {
-            (View::Map, Some(map)) => {
-                let folder = if map.entries[self.current].kind == Kind::Dir {
-                    self.current
-                } else {
-                    map.parent(self.current).unwrap_or(0)
-                };
-                self.full_path(folder)
-            }
+            (View::Map, Some(_)) => self.full_path(self.folder_of(self.current)),
             _ => self.places[self.picker_focus().unwrap_or(self.here)]
                 .path
                 .clone(),

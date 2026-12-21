@@ -14,3 +14,4 @@ vello = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 md-5 = "0.10"
 toml = "0.9"
+notify = "8"

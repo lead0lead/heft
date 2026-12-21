@@ -70,6 +70,8 @@ pub struct Item<'a> {
     pub path: &'a str,
     /// A picture of it, for files that have one.
     pub preview: Option<&'a egui::TextureHandle>,
+    /// Something in its folder changed on disk since the scan.
+    pub changed: bool,
 }
 
 /// Draws the panel; returns the action clicked, if any.
@@ -122,6 +124,16 @@ pub fn panel(ui: &mut egui::Ui, item: &Item, theme: &Theme) -> Option<Action> {
         breakdown(ui, map, item.node, theme);
     } else {
         ui.label(format!("Modified {}", format_date(e.mtime)));
+    }
+    if item.changed {
+        // Quiet on purpose: the map stays as scanned until asked, so it
+        // never shifts by itself.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Changed since the scan").color(theme.text_muted));
+            if ui.link(RichText::new("Rescan").color(theme.text)).clicked() {
+                clicked = Some(Action::Rescan);
+            }
+        });
     }
 
     ui.add_space(8.0);
