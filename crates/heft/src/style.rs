@@ -32,9 +32,16 @@ pub fn load_fonts(ctx: &egui::Context) {
         .get(&FontFamily::Monospace)
         .cloned()
         .unwrap_or_default();
-    let mut family = |name: &str, pattern: &str, fallback: &[String]| -> Vec<String> {
+    // fontconfig answers one pattern per call; asked all at once, the
+    // three calls take about as long as one.
+    let [sans_font, bold_font, mono_font] = std::thread::scope(|s| {
+        ["sans-serif", "sans-serif:bold", "monospace"]
+            .map(|pattern| s.spawn(move || system_font(pattern)))
+            .map(|t| t.join().unwrap())
+    });
+    let mut family = |name: &str, font: Option<Vec<u8>>, fallback: &[String]| -> Vec<String> {
         let mut list = Vec::new();
-        if let Some(bytes) = system_font(pattern) {
+        if let Some(bytes) = font {
             fonts
                 .font_data
                 .insert(name.to_owned(), Arc::new(FontData::from_owned(bytes)));
@@ -43,9 +50,9 @@ pub fn load_fonts(ctx: &egui::Context) {
         list.extend(fallback.iter().cloned());
         list
     };
-    let sans = family("system-sans", "sans-serif", &fallback_sans);
-    let bold = family("system-bold", "sans-serif:bold", &fallback_sans);
-    let mono = family("system-mono", "monospace", &fallback_mono);
+    let sans = family("system-sans", sans_font, &fallback_sans);
+    let bold = family("system-bold", bold_font, &fallback_sans);
+    let mono = family("system-mono", mono_font, &fallback_mono);
     fonts.families.insert(FontFamily::Proportional, sans);
     fonts.families.insert(FontFamily::Name("bold".into()), bold);
     fonts.families.insert(FontFamily::Monospace, mono);
