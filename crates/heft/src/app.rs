@@ -1863,17 +1863,10 @@ impl App {
     /// the spot).
     fn show_help(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let ctx = ui.ctx().clone();
-        let round = egui::Button::new(
-            egui::RichText::new("?")
-                .font(style::bold(13.0))
-                .color(theme.text_muted),
-        )
-        .min_size(vec2(28.0, 28.0))
-        .corner_radius(6);
         let clicked = egui::Area::new(egui::Id::unique("help button"))
             .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -14.0))
             .show(&ctx, |ui| {
-                ui.add(round)
+                help_button(ui, theme)
                     .on_hover_text("Gestures and keys (?)")
                     .clicked()
             })
@@ -1986,6 +1979,25 @@ impl App {
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
+}
+
+/// The round "?" in the corner. The mark is centered by its ink, not its
+/// line box, which has room above for accents and would sit it low.
+fn help_button(ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let look = ui.style().interact(&response);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        6,
+        look.bg_fill,
+        look.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let galley = painter.layout_no_wrap("?".to_owned(), style::bold(13.0), theme.text_muted);
+    let at = rect.center() - galley.mesh_bounds.center().to_vec2();
+    painter.galley(at.round(), galley, theme.text_muted);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The gestures and keys behind "?".
