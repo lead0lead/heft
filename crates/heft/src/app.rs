@@ -844,19 +844,24 @@ impl eframe::App for App {
             .exact_size(300.0)
             .frame(egui::Frame::NONE.fill(theme.background))
             .show(ui, |ui| {
-                // Centered vertically beside the disk, as in the
-                // prototype, using the height the content had last frame.
+                // Centered vertically beside the disk, using the height the
+                // content had last frame; in a window too short for it, it
+                // scrolls instead of running off the bottom.
                 let free = ui.available_height() - self.panel_height;
-                ui.add_space((free / 2.0).max(16.0));
-                let inner = egui::Frame::NONE
-                    .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 24,
-                        top: 0,
-                        bottom: 12,
-                    })
-                    .show(ui, |ui| self.info_panel(ui, &theme));
-                self.panel_height = inner.response.rect.height();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space((free / 2.0).max(16.0));
+                        let inner = egui::Frame::NONE
+                            .inner_margin(egui::Margin {
+                                left: 12,
+                                right: 24,
+                                top: 0,
+                                bottom: 12,
+                            })
+                            .show(ui, |ui| self.info_panel(ui, &theme));
+                        self.panel_height = inner.response.rect.height();
+                    });
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme.background))
