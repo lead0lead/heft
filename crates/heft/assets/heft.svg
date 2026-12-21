@@ -1,20 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- heft app icon: the map as a Poincaré disk. A root disc, two rings
-       of cells at hyperbolic radii (R·tanh(ρ/2)), each split in twice as
-       many, and one folder followed outward in red. heft-256.png (the
-       window icon) is rendered from this file: scripts/make-icon.sh -->
-  <circle cx="32" cy="32" r="28" fill="#1D1C1A"/>
-  <path d="M33.04 9.48A22.54 22.54 0 0 1 54.52 30.96L44.02 31.44A12.03 12.03 0 0 0 32.56 19.98Z" fill="#E8443A"/>
-  <path d="M54.52 33.04A22.54 22.54 0 0 1 33.04 54.52L32.56 44.02A12.03 12.03 0 0 0 44.02 32.56Z" fill="#55524C"/>
-  <path d="M30.96 54.52A22.54 22.54 0 0 1 9.48 33.04L19.98 32.56A12.03 12.03 0 0 0 31.44 44.02Z" fill="#55524C"/>
-  <path d="M9.48 30.96A22.54 22.54 0 0 1 30.96 9.48L31.44 19.98A12.03 12.03 0 0 0 19.98 31.44Z" fill="#55524C"/>
-  <path d="M32.83 5.87A26.14 26.14 0 0 1 49.89 12.94L48.52 14.39A24.14 24.14 0 0 0 32.77 7.87Z" fill="#E8443A"/>
-  <path d="M51.06 14.11A26.14 26.14 0 0 1 58.13 31.17L56.13 31.23A24.14 24.14 0 0 0 49.61 15.48Z" fill="#55524C"/>
-  <path d="M58.13 32.83A26.14 26.14 0 0 1 51.06 49.89L49.61 48.52A24.14 24.14 0 0 0 56.13 32.77Z" fill="#55524C"/>
-  <path d="M49.89 51.06A26.14 26.14 0 0 1 32.83 58.13L32.77 56.13A24.14 24.14 0 0 0 48.52 49.61Z" fill="#55524C"/>
-  <path d="M31.17 58.13A26.14 26.14 0 0 1 14.11 51.06L15.48 49.61A24.14 24.14 0 0 0 31.23 56.13Z" fill="#55524C"/>
-  <path d="M12.94 49.89A26.14 26.14 0 0 1 5.87 32.83L7.87 32.77A24.14 24.14 0 0 0 14.39 48.52Z" fill="#55524C"/>
-  <path d="M5.87 31.17A26.14 26.14 0 0 1 12.94 14.11L14.39 15.48A24.14 24.14 0 0 0 7.87 31.23Z" fill="#55524C"/>
-  <path d="M14.11 12.94A26.14 26.14 0 0 1 31.17 5.87L31.23 7.87A24.14 24.14 0 0 0 15.48 14.39Z" fill="#55524C"/>
-  <circle cx="32" cy="32" r="10.43" fill="#FBFAF6"/>
+  <!-- heft app icon: the map as a Poincaré disk, drawn with one line
+       width. A light root disc, two rings of gray cells (the second
+       split in twice as many), and one folder followed outward in red.
+       heft-256.png (the window icon) is rendered from this file:
+       scripts/make-icon.sh -->
+  <circle cx="32" cy="32" r="27" fill="#C9C2B5"/>
+  <circle cx="32" cy="32" r="10.5" fill="#FBFAF6"/>
+  <path d="M32.00 12.50A19.50 19.50 0 0 1 51.50 32.00L42.50 32.00A10.50 10.50 0 0 0 32.00 21.50Z" fill="#E8443A"/>
+  <path d="M32.00 6.00A26.00 26.00 0 0 1 50.38 13.62L45.79 18.21A19.50 19.50 0 0 0 32.00 12.50Z" fill="#E8443A"/>
+  <g fill="none" stroke="#1D1C1A" stroke-width="2">
+    <circle cx="32" cy="32" r="27"/>
+    <circle cx="32" cy="32" r="10.5"/>
+    <circle cx="32" cy="32" r="19.5"/>
+    <path d="M32.00 21.50L32.00 12.50M42.50 32.00L51.50 32.00M32.00 42.50L32.00 51.50M21.50 32.00L12.50 32.00M32.00 12.50L32.00 6.00M45.79 18.21L50.38 13.62M51.50 32.00L58.00 32.00M45.79 45.79L50.38 50.38M32.00 51.50L32.00 58.00M18.21 45.79L13.62 50.38M12.50 32.00L6.00 32.00M18.21 18.21L13.62 13.62"/>
+  </g>
 </svg>
