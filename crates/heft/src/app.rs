@@ -144,6 +144,8 @@ pub struct App {
     /// The desktop's light or dark preference as last read (0 unknown, 1 dark, 2 light).
     scheme: Arc<AtomicU8>,
     applied_scheme: u8,
+    /// Showing a scan saved by heft-scan rather than this machine.
+    saved: bool,
     /// The desktop's accent color as 0x1rrggbb, or 0 for none.
     accent: Arc<AtomicU32>,
     /// The panel's content height last frame, to center it vertically.
@@ -189,7 +191,12 @@ pub struct App {
 type ThemeFile = Result<Option<Theme>, String>;
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, name: String) -> App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        root: PathBuf,
+        name: String,
+        saved: Option<heft_scan::Saved>,
+    ) -> App {
         let gpu = cc.wgpu_render_state.as_ref().map(MapGpu::new);
         let custom = theme::config_file()
             .filter(|f| f.exists())
@@ -232,7 +239,11 @@ impl App {
             Arc::clone(&accent),
             cc.egui_ctx.clone(),
         );
-        let (places, here) = picker::places(&root, &name, heft_scan::list_disks());
+        let drives = match &saved {
+            Some(saved) => saved.disks.clone(),
+            None => heft_scan::list_disks(),
+        };
+        let (places, here) = picker::places(&root, &name, drives);
         let mut app = App {
             gpu,
             warmed_up: false,
@@ -261,6 +272,7 @@ impl App {
             confirm_trash: None,
             scheme,
             applied_scheme: u8::MAX,
+            saved: false,
             accent,
             panel_height: 0.0,
             typing: None,
@@ -283,7 +295,10 @@ impl App {
             changed: HashSet::new(),
             quiet_until: 0.0,
         };
-        app.scan(here, &cc.egui_ctx);
+        match saved {
+            Some(saved) => app.show_saved(saved.tree, &cc.egui_ctx),
+            None => app.scan(here, &cc.egui_ctx),
+        }
         app
     }
 
@@ -318,9 +333,28 @@ impl App {
     }
 
     /// Scans a place in the background; `scans` gets the map.
+    /// A scan saved by heft-scan, laid out off the UI thread like a fresh
+    /// one. Its other places weren't scanned with it, and scanning them
+    /// here would show this machine instead, so they stay out of reach.
+    fn show_saved(&mut self, tree: Node, ctx: &egui::Context) {
+        self.saved = true;
+        for (i, place) in self.places.iter_mut().enumerate() {
+            place.state = if i == self.here {
+                State::Scanning
+            } else {
+                State::Failed("Not in this saved scan".to_owned())
+            };
+        }
+        let (i, send, ctx) = (self.here, self.scans.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = send.send((i, Ok(Map::from_scan(tree, Settings::default())), true));
+            ctx.request_repaint();
+        });
+    }
+
     fn scan(&mut self, i: usize, ctx: &egui::Context) {
         let place = &mut self.places[i];
-        if matches!(place.state, State::Scanning) {
+        if self.saved || matches!(place.state, State::Scanning) {
             return;
         }
         place.state = State::Scanning;
@@ -559,6 +593,10 @@ impl App {
 
     /// Scans a folder again (the root: the whole place) and swaps in what's there now.
     fn rescan(&mut self, node: usize, ctx: &egui::Context) {
+        if self.saved {
+            let now = ctx.input(|i| i.time);
+            return self.toast("This is a saved scan; it can't be rescanned here", now);
+        }
         let Some(map) = self.map() else { return };
         let path = self.full_path(node);
         let name = self.name_of(node);
@@ -1151,7 +1189,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let place = &self.places[self.here];
-                if self.view == View::Map && place.map.is_some() {
+                if self.view == View::Map && place.map.is_some() && !self.saved {
                     let scanning = matches!(place.state, State::Scanning);
                     rescan = ui
                         .add_enabled(
