@@ -155,9 +155,92 @@ pub fn prefers_dark() -> Option<bool> {
     }
 }
 
+/// Moves an item to the desktop's trash (the freedesktop trash, through
+/// gio), returning its trash entry for an undo. Only inside the places a
+/// person keeps their own files, and never a whole place.
+pub fn trash(path: &Path) -> Result<Option<String>, String> {
+    let home = std::env::home_dir().ok_or("no home folder")?;
+    let roots = [
+        home.as_path(),
+        Path::new("/mnt"),
+        Path::new("/media"),
+        Path::new("/run/media"),
+    ];
+    if !roots.iter().any(|r| path.starts_with(r)) {
+        return Err("heft only moves things inside your home folder or a mounted drive".to_owned());
+    }
+    if roots.contains(&path) || path.parent() == Some(Path::new("/run/media")) {
+        return Err("that's a whole place, not an item".to_owned());
+    }
+    let before = trashed_from(path)?;
+    let output = Command::new("gio")
+        .arg("trash")
+        .arg(path)
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .trim_start_matches("gio: ")
+            .to_owned());
+    }
+    Ok(trashed_from(path)?
+        .into_iter()
+        .find(|e| !before.contains(e)))
+}
+
+/// Puts a trash entry back where it came from.
+pub fn restore(entry: &str) -> Result<(), String> {
+    let output = Command::new("gio")
+        .args(["trash", "--restore", entry])
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .trim_start_matches("gio: ")
+            .to_owned())
+    }
+}
+
+/// trash:/// entries whose original location is `path`.
+fn trashed_from(path: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new("gio")
+        .args(["trash", "--list"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let wanted = path.to_string_lossy();
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, orig)| *orig == wanted)
+        .map(|(entry, _)| entry.to_owned())
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_to_trash_outside_personal_places_or_a_whole_place() {
+        assert!(
+            trash(Path::new("/etc/hostname"))
+                .unwrap_err()
+                .contains("only moves")
+        );
+        let home = std::env::home_dir().unwrap();
+        assert!(trash(&home).unwrap_err().contains("whole place"));
+        assert!(
+            trash(Path::new("/mnt"))
+                .unwrap_err()
+                .contains("whole place")
+        );
+    }
 
     #[test]
     fn escapes_uris_like_glib() {

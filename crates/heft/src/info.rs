@@ -16,6 +16,8 @@ pub enum Action {
     ShowInFolder,
     Terminal,
     CopyPath,
+    Rescan,
+    MoveToTrash,
 }
 
 impl Action {
@@ -26,27 +28,26 @@ impl Action {
             Action::ShowInFolder => "Show in folder",
             Action::Terminal => "Terminal here",
             Action::CopyPath => "Copy path",
+            Action::Rescan => "Rescan",
+            Action::MoveToTrash => "Move to Trash",
         }
     }
 
-    /// What makes sense for an entry: "Open with" only for files.
-    pub fn for_entry(kind: Kind) -> &'static [Action] {
-        if kind == Kind::Dir {
-            &[
-                Action::Open,
-                Action::ShowInFolder,
-                Action::Terminal,
-                Action::CopyPath,
-            ]
-        } else {
-            &[
-                Action::Open,
-                Action::OpenWith,
-                Action::ShowInFolder,
-                Action::Terminal,
-                Action::CopyPath,
-            ]
+    /// What makes sense for an entry: "Open with" only for files, rescanning
+    /// only folders, and the trash for anything but the root.
+    pub fn for_entry(kind: Kind, root: bool) -> Vec<Action> {
+        let mut actions = vec![Action::Open];
+        if kind != Kind::Dir {
+            actions.push(Action::OpenWith);
         }
+        actions.extend([Action::ShowInFolder, Action::Terminal, Action::CopyPath]);
+        if kind == Kind::Dir {
+            actions.push(Action::Rescan);
+        }
+        if !root {
+            actions.push(Action::MoveToTrash);
+        }
+        actions
     }
 }
 
@@ -109,7 +110,7 @@ pub fn panel(ui: &mut egui::Ui, item: &Item, theme: &Theme) -> Option<Action> {
     ui.add_space(10.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for &action in Action::for_entry(e.kind) {
+        for action in Action::for_entry(e.kind, item.node == 0) {
             if ui.button(action.label()).clicked() {
                 clicked = Some(action);
             }

@@ -1,5 +1,7 @@
-//! The window: the map in the middle, the path along the top. Scanning
-//! happens on another thread; until it's done the root disc says so.
+//! The window: the map in the middle, the path along the top, the panel on
+//! the right. Scanning and every change to the map (rescan, trash, undo)
+//! happen on other threads; the map is shared so the window keeps drawing
+//! it meanwhile.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,7 +11,8 @@ use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2, pos2, vec2};
 use heft_geom::hyper::{Disk, distance, follow, project, towards, unproject};
-use heft_geom::{Map, ORIGIN, Polar, Settings};
+use heft_geom::{Edit, Map, ORIGIN, Polar, Settings};
+use heft_scan::{Kind, Node};
 
 use crate::desktop;
 use crate::gpu::{self, MapGpu, Outline};
@@ -35,12 +38,42 @@ struct Glide {
     duration: f64,
 }
 
+/// A finished background change to the map.
+enum Edited {
+    /// A fresh map, the names of the folder to look at in it, a message, and maybe an undo.
+    Done {
+        map: Box<Map>,
+        keep: Vec<String>,
+        message: String,
+        undo: Option<Undo>,
+    },
+    Failed(String),
+}
+
+/// What it takes to undo a move to the trash.
+struct Undo {
+    /// The entry gio gave it in the trash.
+    entry: String,
+    /// Names of the folder it was in, and the item itself as it was.
+    parent: Vec<String>,
+    kept: Node,
+    name: String,
+}
+
+struct Toast {
+    text: String,
+    until: f64,
+    undo: Option<Undo>,
+}
+
 pub struct App {
     gpu: Option<MapGpu>,
     scanning: Option<Receiver<Result<Map, String>>>,
     started: Instant,
     failed: Option<String>,
-    map: Option<Map>,
+    /// Shared, so edits can work on it in the background while the window
+    /// keeps drawing it.
+    map: Option<Arc<Map>>,
     /// The scanned folder, and what to call it ("Home").
     root: PathBuf,
     place: String,
@@ -58,10 +91,15 @@ pub struct App {
     frame_ms: f32,
     /// The cell a right-click menu was opened for.
     menu_node: Option<usize>,
-    /// A short message at the bottom, and when it goes away.
-    toast: Option<(String, f64)>,
-    /// Messages from actions running in the background.
+    toast: Option<Toast>,
+    /// Failures from desktop actions running in the background.
     notices: (Sender<String>, Receiver<String>),
+    /// Finished background edits of the map.
+    edits: (Sender<Edited>, Receiver<Edited>),
+    /// What a background edit is doing, while it runs.
+    busy: Option<String>,
+    /// The item waiting for a yes to the trash.
+    confirm_trash: Option<usize>,
     /// The desktop's light or dark preference as last read (0 unknown, 1 dark, 2 light).
     scheme: Arc<AtomicU8>,
     applied_scheme: u8,
@@ -83,10 +121,9 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let scan_root = root.clone();
         std::thread::spawn(move || {
-            let root = scan_root;
-            let result = heft_scan::scan(&root, heft_scan::Options::default())
+            let result = heft_scan::scan(&scan_root, heft_scan::Options::default())
                 .map(|tree| Map::from_scan(tree, Settings::default()))
-                .map_err(|e| format!("{}: {e}", root.display()));
+                .map_err(|e| format!("{}: {e}", scan_root.display()));
             let _ = send.send(result);
             ctx.request_repaint();
         });
@@ -111,6 +148,9 @@ impl App {
             menu_node: None,
             toast: None,
             notices: channel(),
+            edits: channel(),
+            busy: None,
+            confirm_trash: None,
             scheme,
             applied_scheme: u8::MAX,
             panel_height: 0.0,
@@ -127,34 +167,183 @@ impl App {
         path
     }
 
+    fn name_of(&self, node: usize) -> String {
+        match &self.map {
+            Some(_) if node == 0 => self.place.clone(),
+            Some(map) => map.entries[node].name.clone(),
+            None => String::new(),
+        }
+    }
+
     fn toast(&mut self, text: impl Into<String>, now: f64) {
-        self.toast = Some((text.into(), now + 4.0));
+        self.toast = Some(Toast {
+            text: text.into(),
+            until: now + 4.0,
+            undo: None,
+        });
     }
 
     fn run(&mut self, action: Action, node: usize, ctx: &egui::Context, now: f64) {
         let path = self.full_path(node);
-        if action == Action::CopyPath {
-            ctx.copy_text(path.display().to_string());
-            self.toast("Path copied", now);
-            return;
-        }
+        let call: fn(&std::path::Path) -> Result<(), String> = match action {
+            Action::CopyPath => {
+                ctx.copy_text(path.display().to_string());
+                return self.toast("Path copied", now);
+            }
+            Action::Rescan => return self.rescan(node, ctx),
+            Action::MoveToTrash => {
+                self.confirm_trash = Some(node);
+                return;
+            }
+            Action::Open => desktop::open,
+            Action::OpenWith => desktop::open_with,
+            Action::ShowInFolder => desktop::show_in_folder,
+            Action::Terminal => desktop::terminal,
+        };
         // Desktop calls can take a moment (D-Bus, starting a program), so
         // they run off the UI thread and report back only if they fail.
         let notices = self.notices.0.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = match action {
-                Action::Open => desktop::open(&path),
-                Action::OpenWith => desktop::open_with(&path),
-                Action::ShowInFolder => desktop::show_in_folder(&path),
-                Action::Terminal => desktop::terminal(&path),
-                Action::CopyPath => Ok(()),
-            };
-            if let Err(e) = result {
+            if let Err(e) = call(&path) {
                 let _ = notices.send(format!("Couldn't do that: {e}"));
                 ctx.request_repaint();
             }
         });
+    }
+
+    /// Runs a change to the map in the background; the result comes back
+    /// through `edits` as a fresh map. One at a time.
+    fn edit(
+        &mut self,
+        busy: String,
+        ctx: &egui::Context,
+        work: impl FnOnce(Arc<Map>) -> Result<Edited, String> + Send + 'static,
+    ) {
+        let Some(map) = self.map.clone() else { return };
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(busy);
+        let send = self.edits.0.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(work(map).unwrap_or_else(Edited::Failed));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Scans a folder again (the root: the whole place) and swaps in what's there now.
+    fn rescan(&mut self, node: usize, ctx: &egui::Context) {
+        let Some(map) = &self.map else { return };
+        let path = self.full_path(node);
+        let name = self.name_of(node);
+        let keep = map.names(self.current);
+        let before = map.entries[node].size;
+        self.edit(format!("Rescanning {name}…"), ctx, move |map| {
+            let tree = heft_scan::scan(&path, heft_scan::Options::default())
+                .map_err(|e| format!("Couldn't rescan {name}: {e}"))?;
+            let change = tree.disk as i64 - before as i64;
+            let tree = if node == 0 {
+                tree
+            } else {
+                map.edited(Edit::Replace(node, tree))
+            };
+            let note = if change.unsigned_abs() < 1_000_000 {
+                "no real change".to_owned()
+            } else {
+                format!(
+                    "{}{}",
+                    if change > 0 { "+" } else { "−" },
+                    format_bytes(change.unsigned_abs())
+                )
+            };
+            Ok(Edited::Done {
+                map: Box::new(Map::from_scan(tree, Settings::default())),
+                keep,
+                message: format!("Rescanned {name}: {note}"),
+                undo: None,
+            })
+        });
+    }
+
+    fn trash(&mut self, node: usize, ctx: &egui::Context) {
+        let Some(map) = &self.map else { return };
+        let path = self.full_path(node);
+        let name = self.name_of(node);
+        let parent = map.names(map.parent(node).unwrap_or(0));
+        self.edit(
+            format!("Moving “{name}” to the trash…"),
+            ctx,
+            move |map| {
+                let entry = desktop::trash(&path)
+                    .map_err(|e| format!("Couldn't move it to the trash: {e}"))?;
+                let kept = map.subtree(node);
+                let tree = map.edited(Edit::Remove(node));
+                Ok(Edited::Done {
+                    map: Box::new(Map::from_scan(tree, Settings::default())),
+                    keep: parent.clone(),
+                    message: format!("Moved “{name}” to the trash"),
+                    undo: entry.map(|entry| Undo {
+                        entry,
+                        parent,
+                        kept,
+                        name: name.clone(),
+                    }),
+                })
+            },
+        );
+    }
+
+    fn undo(&mut self, undo: Undo, ctx: &egui::Context) {
+        let name = undo.name.clone();
+        self.edit(format!("Putting “{name}” back…"), ctx, move |map| {
+            desktop::restore(&undo.entry).map_err(|e| format!("Couldn't put it back: {e}"))?;
+            let parent = map.find(&undo.parent);
+            let mut keep = map.names(parent);
+            keep.push(undo.kept.name.to_string_lossy().into_owned());
+            let tree = map.edited(Edit::Insert(parent, undo.kept));
+            Ok(Edited::Done {
+                map: Box::new(Map::from_scan(tree, Settings::default())),
+                keep,
+                message: format!("Put “{name}” back"),
+                undo: None,
+            })
+        });
+    }
+
+    /// Takes a fresh map from an edit and looks at the same folder in it, or as near as still exists.
+    fn finished(&mut self, edited: Edited, now: f64) {
+        self.busy = None;
+        match edited {
+            Edited::Done {
+                map,
+                keep,
+                message,
+                undo,
+            } => {
+                let target = map.find(&keep);
+                let camera = if target == 0 {
+                    ORIGIN
+                } else {
+                    map.anchor(target)
+                };
+                self.map = Some(Arc::from(map));
+                self.glide = None;
+                self.fling = None;
+                self.hovered = None;
+                self.menu_node = None;
+                self.history.clear();
+                self.set_camera(camera);
+                let until = now + if undo.is_some() { 10.0 } else { 4.0 };
+                self.toast = Some(Toast {
+                    text: message,
+                    until,
+                    undo,
+                });
+            }
+            Edited::Failed(e) => self.toast(e, now),
+        }
     }
 
     /// Moves the camera, without letting it drift off past the outermost cells.
@@ -192,14 +381,6 @@ impl App {
         }
         self.glide_to(target, now);
     }
-
-    fn name_of(&self, node: usize) -> String {
-        match &self.map {
-            Some(_) if node == 0 => self.place.clone(),
-            Some(map) => map.entries[node].name.clone(),
-            None => String::new(),
-        }
-    }
 }
 
 impl eframe::App for App {
@@ -207,7 +388,7 @@ impl eframe::App for App {
         if let Some(receiver) = &self.scanning {
             match receiver.try_recv() {
                 Ok(Ok(map)) => {
-                    self.map = Some(map);
+                    self.map = Some(Arc::from(map));
                     self.scanning = None;
                     self.set_camera(ORIGIN);
                 }
@@ -217,6 +398,10 @@ impl eframe::App for App {
                 }
                 Err(_) => {}
             }
+        }
+        let now = ui.input(|i| i.time);
+        while let Ok(edited) = self.edits.1.try_recv() {
+            self.finished(edited, now);
         }
 
         let scheme = self.scheme.load(Ordering::Relaxed);
@@ -248,8 +433,8 @@ impl eframe::App for App {
                 .exact_size(300.0)
                 .frame(egui::Frame::NONE.fill(theme.background))
                 .show(ui, |ui| {
-                    // Centered vertically beside the disk, as in the prototype,
-                    // using the height the content had last frame.
+                    // Centered vertically beside the disk, as in the
+                    // prototype, using the height the content had last frame.
                     let free = ui.available_height() - self.panel_height;
                     ui.add_space((free / 2.0).max(16.0));
                     let inner = egui::Frame::NONE
@@ -267,6 +452,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE.fill(theme.background))
             .show(ui, |ui| self.map_view(ui, frame, &theme));
         self.show_toast(ui, &theme);
+        self.confirm(ui.ctx(), &theme);
     }
 }
 
@@ -293,13 +479,18 @@ impl App {
         while let Ok(text) = self.notices.1.try_recv() {
             self.toast(text, now);
         }
-        let Some((text, until)) = &self.toast else {
-            return;
-        };
-        if now > *until {
+        if self.toast.as_ref().is_some_and(|t| now > t.until) {
             self.toast = None;
-            return;
         }
+        // While an edit runs, its progress takes the toast's place.
+        let text = match (&self.busy, &self.toast) {
+            (Some(busy), _) => busy.clone(),
+            (None, Some(t)) => t.text.clone(),
+            (None, None) => return,
+        };
+        let offers_undo =
+            self.busy.is_none() && self.toast.as_ref().is_some_and(|t| t.undo.is_some());
+        let mut undo_clicked = false;
         egui::Area::new(egui::Id::unique("toast"))
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -18.0))
             .show(ui.ctx(), |ui| {
@@ -308,24 +499,97 @@ impl App {
                     .corner_radius(8)
                     .inner_margin(egui::Margin::symmetric(14, 9))
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new(text).color(theme.disk))
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(text).color(theme.disk));
+                            if offers_undo {
+                                let label = egui::RichText::new("Undo")
+                                    .font(style::bold(13.0))
+                                    .color(theme.disk)
+                                    .underline();
+                                undo_clicked =
+                                    ui.add(egui::Button::new(label).frame(false)).clicked();
+                            }
+                        });
                     });
             });
+        if undo_clicked && let Some(undo) = self.toast.take().and_then(|t| t.undo) {
+            self.undo(undo, ui.ctx());
+        }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(200));
     }
 
+    /// Asks before moving anything to the trash. Cancel has the focus, so
+    /// Enter on reflex doesn't confirm.
+    fn confirm(&mut self, ctx: &egui::Context, theme: &Theme) {
+        let Some(node) = self.confirm_trash else {
+            return;
+        };
+        let Some(map) = &self.map else { return };
+        let e = &map.entries[node];
+        let name = self.name_of(node);
+        let what = if e.kind == Kind::Dir {
+            format!(
+                "{}, {} files",
+                format_bytes(e.size),
+                info::group_digits(e.files)
+            )
+        } else {
+            format_bytes(e.size)
+        };
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("confirm trash")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.label(
+                egui::RichText::new(format!("Move “{name}” to the trash?")).font(style::bold(14.0)),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{what}. You can get it back from the trash until it's emptied."
+                ))
+                .color(theme.text_muted),
+            );
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(egui::RichText::new("Move to Trash").font(style::bold(13.0)))
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                let cancel = ui.button("Cancel");
+                if cancel.clicked() {
+                    answer = Some(false);
+                }
+                if !ui.memory(|m| m.focused().is_some()) {
+                    cancel.request_focus();
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        if let Some(yes) = answer {
+            self.confirm_trash = None;
+            if yes {
+                self.trash(node, ctx);
+            }
+        }
+    }
+
     fn path_bar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let now = ui.input(|i| i.time);
+        let mut target = None;
+        let mut copy = false;
+        let mut rescan = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let Some(map) = &self.map else {
                 ui.label(egui::RichText::new(&self.place).font(style::bold(13.0)));
                 return;
             };
-            let path = map.path(self.current);
-            let mut target = None;
-            for (k, &node) in path.iter().enumerate() {
+            for (k, &node) in map.path(self.current).iter().enumerate() {
                 if k > 0 {
                     ui.label(egui::RichText::new("/").color(theme.text_muted));
                 }
@@ -350,6 +614,17 @@ impl App {
                 egui::RichText::new(format_bytes(map.entries[self.current].size))
                     .color(theme.text_muted),
             );
+            // Copying sits with the path it copies; rescanning with the
+            // place the path starts with.
+            ui.add_space(8.0);
+            copy = ui
+                .small_button("Copy path")
+                .on_hover_text("Copy this path (Ctrl+C)")
+                .clicked();
+            rescan = ui
+                .add_enabled(self.busy.is_none(), egui::Button::new("Rescan").small())
+                .on_hover_text(format!("Rescan {} (F5)", self.place))
+                .clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(format!("{:.1} ms", self.frame_ms))
@@ -357,10 +632,16 @@ impl App {
                         .color(theme.text_muted),
                 );
             });
-            if let Some(node) = target {
-                self.go_to(node, now);
-            }
         });
+        if let Some(node) = target {
+            self.go_to(node, now);
+        }
+        if copy {
+            self.run(Action::CopyPath, self.current, ui.ctx(), now);
+        }
+        if rescan {
+            self.rescan(0, ui.ctx());
+        }
     }
 
     fn map_view(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, theme: &Theme) {
@@ -401,8 +682,7 @@ impl App {
         if let Some(v) = self.fling {
             let c = unproject(Disk::new(-v.x * dt, -v.y * dt), self.camera);
             self.set_camera(c);
-            let keep = FRICTION.powf(dt * 60.0);
-            let v = v.scale(keep);
+            let v = v.scale(FRICTION.powf(dt * 60.0));
             self.fling = (v.norm() > 0.02).then_some(v);
         }
         if self.glide.is_some() || self.fling.is_some() {
@@ -421,8 +701,8 @@ impl App {
                 color: theme.text_muted,
             });
         }
-        let busy = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
-        if let Some(cell) = self.hovered.filter(|_| !busy).and_then(find) {
+        let moving = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
+        if let Some(cell) = self.hovered.filter(|_| !moving).and_then(find) {
             outlines.push(Outline {
                 cell,
                 width: 2.0,
@@ -460,18 +740,17 @@ impl App {
         for label in &labels {
             let pos = rect.min + vec2(label.pos[0], label.pos[1]) / ppp;
             let size = label.size;
-            let room = label.room / ppp;
-            let name = fit(ui, &self.name_of(label.node), size, room);
-            if name.chars().count() < 3 && name != self.name_of(label.node) {
+            let full = self.name_of(label.node);
+            let name = fit(ui, &full, size, label.room / ppp);
+            if name.chars().count() < 3 && name != full {
                 continue;
             }
-            let font = FontId::proportional(size);
             if label.two_lines {
                 painter.text(
                     pos - vec2(0.0, size * 0.55),
                     Align2::CENTER_CENTER,
                     name,
-                    font,
+                    FontId::proportional(size),
                     label.color,
                 );
                 let bytes = format_bytes(map.entries[label.node].size);
@@ -483,7 +762,13 @@ impl App {
                     label.color.gamma_multiply(0.8),
                 );
             } else {
-                painter.text(pos, Align2::CENTER_CENTER, name, font, label.color);
+                painter.text(
+                    pos,
+                    Align2::CENTER_CENTER,
+                    name,
+                    FontId::proportional(size),
+                    label.color,
+                );
             }
         }
         // The crosshair marks the point the path describes.
@@ -513,7 +798,10 @@ impl App {
             response.context_menu(|ui| {
                 ui.label(egui::RichText::new(&title).color(theme.text_muted));
                 ui.separator();
-                for &action in Action::for_entry(kind) {
+                for action in Action::for_entry(kind, node == 0) {
+                    if action == Action::MoveToTrash {
+                        ui.separator();
+                    }
                     if ui.button(action.label()).clicked() {
                         chosen = Some(action);
                         ui.close();
@@ -525,8 +813,8 @@ impl App {
             self.run(action, node, &response.ctx, now);
         }
 
-        let busy = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
-        if busy || response.context_menu_opened() {
+        let moving = self.glide.is_some() || self.fling.is_some() || self.drag_last.is_some();
+        if moving || response.context_menu_opened() {
             return;
         }
         if let Some(node) = self.hovered {
@@ -543,7 +831,7 @@ impl App {
                     self.name_of(p)
                 );
             }
-            if e.kind == heft_scan::Kind::Dir {
+            if e.kind == Kind::Dir {
                 lines.push(format!("{} files", info::group_digits(e.files)));
                 let (category, share) = map.dominant(node);
                 if e.size > 0 {
@@ -649,14 +937,23 @@ impl App {
             }
         }
 
-        let (up, home, back) = ui.input(|i| {
+        // Keys act on what's under the crosshair, and not while a dialog is open.
+        if self.confirm_trash.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let (up, home, back, open, trash, rescan, copy) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::ArrowUp),
                 i.key_pressed(egui::Key::Home),
                 i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Delete),
+                i.key_pressed(egui::Key::F5),
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
             )
         });
-        if up && let Some(p) = self.map.as_ref().unwrap().parent(self.current) {
+        let map = self.map.as_ref().unwrap();
+        if up && let Some(p) = map.parent(self.current) {
             self.go_to(p, now);
         }
         if home {
@@ -665,6 +962,19 @@ impl App {
         if back && let Some(previous) = self.history.pop() {
             let target = self.map.as_ref().unwrap().anchor(previous);
             self.glide_to(target, now);
+        }
+        let ctx = ui.ctx();
+        if open {
+            self.run(Action::Open, self.current, ctx, now);
+        }
+        if trash && self.current != 0 {
+            self.confirm_trash = Some(self.current);
+        }
+        if rescan {
+            self.rescan(0, ctx);
+        }
+        if copy {
+            self.run(Action::CopyPath, self.current, ctx, now);
         }
     }
 
