@@ -68,6 +68,8 @@ pub struct Item<'a> {
     /// What the root is called ("Home"), for "40% of Home".
     pub root_name: &'a str,
     pub path: &'a str,
+    /// A picture of it, for files that have one.
+    pub preview: Option<&'a egui::TextureHandle>,
 }
 
 /// Draws the panel; returns the action clicked, if any.
@@ -76,6 +78,14 @@ pub fn panel(ui: &mut egui::Ui, item: &Item, theme: &Theme) -> Option<Action> {
     let e = &map.entries[item.node];
     let mut clicked = None;
     ui.spacing_mut().item_spacing.y = 4.0;
+    if let Some(texture) = item.preview {
+        ui.add(
+            egui::Image::new(texture)
+                .max_size(vec2(ui.available_width(), 200.0))
+                .corner_radius(6),
+        );
+        ui.add_space(6.0);
+    }
     ui.add(egui::Label::new(RichText::new(item.name).font(bold(14.0)).color(theme.text)).wrap());
 
     if e.kind != Kind::Dir {

@@ -4,6 +4,7 @@ mod goto;
 mod gpu;
 mod info;
 mod picker;
+mod preview;
 mod scene;
 mod style;
 mod theme;

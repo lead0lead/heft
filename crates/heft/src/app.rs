@@ -3,7 +3,7 @@
 //! (rescan, trash, undo) happen on other threads; maps are shared so the
 //! window keeps drawing them meanwhile.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -20,6 +20,7 @@ use crate::goto;
 use crate::gpu::{self, Layer, MapGpu, Outline};
 use crate::info::{self, Action};
 use crate::picker::{self, Place, State};
+use crate::preview;
 use crate::scene::{self, Screen};
 use crate::style;
 use crate::theme::Theme;
@@ -94,6 +95,7 @@ struct Toast {
 }
 
 type Scanned = (usize, Result<Map, String>);
+type Loaded = (PathBuf, Option<egui::ColorImage>);
 type Finished = (usize, Edited);
 
 pub struct App {
@@ -146,6 +148,13 @@ pub struct App {
     tried: HashSet<&'static str>,
     /// The list of gestures and keys behind "?".
     help: bool,
+    /// Preview images by file, and None for files that have none.
+    previews: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    /// The file the panel shows and since when, so panning past files
+    /// doesn't load a preview for each one.
+    preview_wanted: Option<(PathBuf, f64)>,
+    loading: HashSet<PathBuf>,
+    loads: (Sender<Loaded>, Receiver<Loaded>),
 }
 
 impl App {
@@ -193,6 +202,10 @@ impl App {
             hint: hint_marker().is_some_and(|m| !m.exists()),
             tried: HashSet::new(),
             help: false,
+            previews: HashMap::new(),
+            preview_wanted: None,
+            loading: HashSet::new(),
+            loads: channel(),
         };
         app.scan(here, &cc.egui_ctx);
         app
@@ -598,6 +611,21 @@ impl eframe::App for App {
         while let Ok((place, edited)) = self.edits.1.try_recv() {
             self.finished(place, edited, now);
         }
+        while let Ok((path, image)) = self.loads.1.try_recv() {
+            // A small cache: enough to look back and forth between a few files.
+            if self.previews.len() > 48 {
+                self.previews.clear();
+            }
+            let texture = image.map(|image| {
+                ui.ctx().load_texture(
+                    path.display().to_string(),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            self.loading.remove(&path);
+            self.previews.insert(path, texture);
+        }
 
         let scheme = self.scheme.load(Ordering::Relaxed);
         if scheme != self.applied_scheme {
@@ -680,18 +708,61 @@ impl App {
         }
         let node = self.current;
         let name = self.name_of(node);
-        let path = self.full_path(node).display().to_string();
+        let full = self.full_path(node);
         let map = Arc::clone(self.map().unwrap());
+        let preview = if map.entries[node].kind == Kind::Dir {
+            None
+        } else {
+            self.preview(full.clone(), ui.ctx(), now)
+        };
+        let path = full.display().to_string();
         let item = info::Item {
             map: &map,
             node,
             name: &name,
             root_name: &self.places[self.here].name,
             path: &path,
+            preview: preview.as_ref(),
         };
         if let Some(action) = info::panel(ui, &item, theme) {
             self.run(action, node, ui.ctx(), now);
         }
+    }
+
+    /// The preview for a file, once loaded; asked for only after the panel
+    /// has shown that file for a moment.
+    fn preview(
+        &mut self,
+        path: PathBuf,
+        ctx: &egui::Context,
+        now: f64,
+    ) -> Option<egui::TextureHandle> {
+        const DELAY: f64 = 0.15;
+        if let Some(texture) = self.previews.get(&path) {
+            return texture.clone();
+        }
+        let since = match &self.preview_wanted {
+            Some((wanted, since)) if *wanted == path => *since,
+            _ => {
+                self.preview_wanted = Some((path, now));
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(DELAY));
+                return None;
+            }
+        };
+        if now - since < DELAY {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(DELAY - (now - since)));
+        } else if self.loading.insert(path.clone()) {
+            // As wide as the panel, in physical pixels.
+            let max = (264.0 * ctx.pixels_per_point()) as u32;
+            let send = self.loads.0.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let image = preview::load(&path, max);
+                let _ = send.send((path, image));
+                ctx.request_repaint();
+            });
+        }
+        None
     }
 
     fn show_toast(&mut self, ui: &mut egui::Ui, theme: &Theme) {
