@@ -1,0 +1,19 @@
+[package]
+name = "heft-mac-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+name = "heft_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+heft-scan.workspace = true
+heft-geom.workspace = true
+
+[dev-dependencies]
+heft-fixture = { path = "../../crates/heft-fixture" }
+tempfile.workspace = true

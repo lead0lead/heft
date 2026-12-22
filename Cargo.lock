@@ -1420,6 +1420,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "heft-mac-core"
+version = "0.1.0"
+dependencies = [
+ "heft-fixture",
+ "heft-geom",
+ "heft-scan",
+ "tempfile",
+]
+
+[[package]]
 name = "heft-scan"
 version = "0.1.0"
 dependencies = [
