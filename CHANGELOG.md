@@ -6,6 +6,10 @@ All notable changes to heft. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-22
+
+The first release for the Mac. Nothing changes on Linux.
+
 ### macOS
 
 - heft for Mac: a native app with the same map, trackpad gestures, Quick
