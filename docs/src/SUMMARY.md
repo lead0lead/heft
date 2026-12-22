@@ -3,6 +3,7 @@
 [Introduction](introduction.md)
 
 - [Install](install.md)
+- [heft for Mac](macos.md)
 - [Getting around](getting-around.md)
 - [Disks and paths](disks.md)
 - [Making room](making-room.md)

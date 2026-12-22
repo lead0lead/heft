@@ -23,6 +23,8 @@ kind of file that fills it.
 
 ## Install
 
+### Linux
+
 Download `heft-<version>-linux-x86_64.tar.gz` from the
 [releases](https://github.com/lead0lead/heft/releases) (glibc 2.36 or
 newer: Debian 12, Ubuntu 22.10, Fedora 37 and later), then:
@@ -37,7 +39,17 @@ It installs for your user into `~/.local`; `./install.sh --uninstall`
 removes it again. To build from source, see
 [Install](https://lead0lead.github.io/heft/install.html).
 
-## Quick start
+### macOS
+
+Download `heft-<version>-macos.dmg` from the
+[releases](https://github.com/lead0lead/heft/releases) (macOS 14 or
+newer), and drag heft to Applications. The first time you open it, macOS
+stops it, because it isn't registered with Apple. Go to System Settings >
+Privacy & Security, scroll down, and click Open Anyway.
+[heft for Mac](https://lead0lead.github.io/heft/macos.html) has the
+details.
+
+## Quick start on Linux
 
 ```sh
 heft                 # your home folder, or: heft ~/Videos

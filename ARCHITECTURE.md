@@ -11,7 +11,11 @@ crates/
 ├── heft-geom      the hyperbolic geometry and the map layout; no UI
 ├── heft           the eframe/egui app: window, input, drawing
 └── heft-fixture   a made-up home folder for tests and screenshots
+macos/             heft for Mac, an app of its own around the first two
 ```
+
+This file is about the Linux app and what both share;
+[macos/README.md](macos/README.md) is about the Mac one.
 
 The design (the map, its geometry, the interaction and the colors) was
 worked out first in a browser prototype, which isn't part of this

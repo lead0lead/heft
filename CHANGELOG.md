@@ -6,6 +6,12 @@ All notable changes to heft. The format follows
 
 ## [Unreleased]
 
+### macOS
+
+- heft for Mac: a native app with the same map, trackpad gestures, Quick
+  Look, an inspector, and updates that install themselves. It needs macOS
+  14 or later.
+
 ## [0.1.0] — 2026-12-21
 
 The first release.

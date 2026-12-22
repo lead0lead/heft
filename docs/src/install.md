@@ -1,5 +1,7 @@
 # Install
 
+This page is for Linux. On a Mac, see [heft for Mac](macos.md).
+
 ## From a release
 
 Download `heft-<version>-linux-x86_64.tar.gz` from the
