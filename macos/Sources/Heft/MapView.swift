@@ -182,7 +182,7 @@ final class MapView: NSView {
                 put(name, style, at: CGPoint(x: at.x, y: at.y - size * 0.55), color: label.color)
                 put(
                     bytes, small,
-                    at: CGPoint(x: at.x, y: at.y + size * 0.65), color: label.color.faded(0.8))
+                    at: CGPoint(x: at.x, y: at.y + size * 0.65), color: label.color.faded(0.88))
             } else {
                 put(name, style, at: at, color: label.color)
             }

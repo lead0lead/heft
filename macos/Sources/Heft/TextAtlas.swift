@@ -101,7 +101,7 @@ final class TextAtlas {
         // Never half of an accented letter or an emoji.
         if length < ns.length { length = ns.rangeOfComposedCharacterSequence(at: length).location }
         let start = ns.substring(to: length).trimmingCharacters(in: .whitespaces)
-        return start.count < 2 ? nil : start + "…"
+        return start.count < 3 ? nil : start + "…"
     }
 
     func line(_ text: String, _ style: Style) -> Line? {

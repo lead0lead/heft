@@ -1,12 +1,13 @@
 //! What of the map is visible from the camera: each cell near enough to
 //! see, as triangles with its color, the gap lines between cells, and the
 //! labels that fit. Whole subtrees are skipped once they're too far away,
-//! too thin, or out of angle. The rules are those of heft on Linux.
+//! too thin, or out of angle. The rules are those of heft on Linux, but for
+//! the labels: here they stay inside their cells.
 
 use std::f64::consts::TAU;
 
-use heft_geom::hyper::{Camera, scale_at, visible_spread, wedge_distance};
-use heft_geom::{Entry, Map, ORIGIN, Polar};
+use heft_geom::hyper::{Camera, scale_at, unproject, visible_spread, wedge_distance};
+use heft_geom::{Disk, Entry, Map, ORIGIN, Polar};
 use heft_scan::Kind;
 
 use crate::mesh::{Color, Grid, Lens, Mesh, Screen};
@@ -33,7 +34,7 @@ pub struct Palette {
 
 impl Palette {
     fn text_on(&self, fill: Color) -> Color {
-        if fill.luminance() > 150.0 {
+        if fill.contrast(self.text_on_light) > fill.contrast(self.text_on_dark) {
             self.text_on_light
         } else {
             self.text_on_dark
@@ -65,7 +66,7 @@ pub struct Label {
     pub pos: [f32; 2],
     pub size: f32,
     pub color: Color,
-    /// Room along the text.
+    /// Room along the text, which is level however its cell lies.
     pub room: f32,
     /// Room for the size below the name.
     pub two_lines: bool,
@@ -220,17 +221,68 @@ fn label(
     if deep < size * 1.3 || across < 30.0 {
         return None;
     }
+    let pos = [
+        screen.cx + z.x as f32 * screen.r,
+        screen.cy + z.y as f32 * screen.r,
+    ];
+    let two_lines = deep > 2.8 * size;
+    let room = level_room(e, i == 0, camera, screen, pos, size * 0.5);
+    if room < 24.0 {
+        return None;
+    }
+    let two_lines = two_lines
+        && level_room(e, i == 0, camera, screen, pos, size * 1.15) >= 0.75 * room.min(60.0);
     Some(Label {
         node: i,
-        pos: [
-            screen.cx + z.x as f32 * screen.r,
-            screen.cy + z.y as f32 * screen.r,
-        ],
+        pos,
         size,
         color,
-        room: across.min(260.0) * 0.85,
-        two_lines: deep > 2.8 * size,
+        room,
+        two_lines,
     })
+}
+
+/// How wide a box around a point can get, this far up and down from it,
+/// before a corner leaves the cell.
+fn level_room(
+    e: &Entry,
+    root: bool,
+    camera: Polar,
+    screen: Screen,
+    [x, y]: [f32; 2],
+    half_height: f32,
+) -> f32 {
+    const STEP: f32 = 8.0;
+    const MOST: f32 = 130.0;
+    let inside = |x: f32, y: f32| {
+        let z = Disk::new(
+            ((x - screen.cx) / screen.r) as f64,
+            ((y - screen.cy) / screen.r) as f64,
+        );
+        if z.norm2() >= 1.0 {
+            return false;
+        }
+        let p = unproject(z, camera);
+        p.rho <= e.r1 && (root || p.rho >= e.r0 && (p.theta - e.t0).rem_euclid(TAU) <= e.t1 - e.t0)
+    };
+    let fits = |half: f32| {
+        [-half, half]
+            .into_iter()
+            .all(|dx| inside(x + dx, y - half_height) && inside(x + dx, y + half_height))
+    };
+    let mut half = 0.0;
+    while half < MOST && fits(half + STEP) {
+        half += STEP;
+    }
+    // Down to a pixel, or names would jump between lengths as the map moves.
+    let mut step = STEP / 2.0;
+    while step >= 0.5 {
+        if fits(half + step) {
+            half += step;
+        }
+        step /= 2.0;
+    }
+    2.0 * (half - 3.0).max(0.0)
 }
 
 fn label_point(e: &Entry, root: bool, camera: Polar) -> Polar {
@@ -291,6 +343,38 @@ pub mod tests {
                 assert!((v.x - SCREEN.cx).hypot(v.y - SCREEN.cy) <= SCREEN.r + 0.01);
             }
             assert!(labels.iter().any(|l| l.node == i), "no label on {i}");
+        }
+    }
+
+    #[test]
+    fn labels_stay_in_their_cells() {
+        let map = Map::from_scan(heft_fixture::home(1, 1.0), Settings::default());
+        let mut seen = 0;
+        for i in [0, 1, 3, 5, 40, 200, 900] {
+            let (mut mesh, mut labels) = (Mesh::default(), Vec::new());
+            let camera = map.anchor(i);
+            draw(&map, camera, SCREEN, &PALETTE, 1.0, &mut mesh, &mut labels);
+            for l in &labels {
+                for (sx, sy) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+                    let x = l.pos[0] + sx * l.room - SCREEN.cx;
+                    let y = l.pos[1] + sy * l.size - SCREEN.cy;
+                    let z = Disk::new((x / SCREEN.r) as f64, (y / SCREEN.r) as f64);
+                    assert_eq!(map.locate(unproject(z, camera)), l.node);
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 200, "{seen}");
+    }
+
+    #[test]
+    fn text_is_readable_on_any_fill() {
+        for v in 0..=255u32 {
+            for fill in [v | v << 8 | v << 16, v, v << 8, v << 16] {
+                let fill = Color(0xff00_0000 | fill);
+                let text = PALETTE.text_on(fill);
+                assert!(text.contrast(fill) >= 4.0, "{fill:?}");
+            }
         }
     }
 }
