@@ -17,7 +17,8 @@ set -euo pipefail
 
 upload=1
 [ "${1:-}" = --local ] && { upload=; shift; }
-keys=$(realpath -m "${1:?usage: macos/make-keys.sh [--local] <new folder for the keys>}")
+keys=${1:?usage: macos/make-keys.sh [--local] <new folder for the keys>}
+keys=$(cd "$(dirname "$keys")" && pwd)/$(basename "$keys")
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "$keys/" in "$root"/*)
     echo "Choose a folder outside the repository." >&2

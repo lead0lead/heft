@@ -43,42 +43,51 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Not there in pull requests from forks: those are signed ad hoc.
-      - name: Get the certificate
+      # Pull requests from forks don't get the secrets, and make do with
+      # keys that are thrown away.
+      - name: Get the keys
         env:
+          UPDATE_KEY: ${{ secrets.MAC_UPDATE_KEY }}
           CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
           PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
         run: |
-          [ -n "$CERTIFICATE" ] || exit 0
+          keys=$RUNNER_TEMP/keys
+          if [ -n "$CERTIFICATE" ]; then
+            mkdir "$keys"
+            echo "$UPDATE_KEY" >"$keys/update-key"
+            base64 -d <<<"$CERTIFICATE" >"$keys/certificate.p12"
+            echo "$PASSWORD" >"$keys/certificate-password"
+          else
+            macos/make-keys.sh --local "$keys"
+            cp "$keys/update-key.pub" macos/update-key.pub
+          fi
           keychain=$RUNNER_TEMP/heft.keychain-db
           lock=$(uuidgen)
-          base64 -d <<<"$CERTIFICATE" >"$RUNNER_TEMP/heft.p12"
           security create-keychain -p "$lock" "$keychain"
           security set-keychain-settings "$keychain"
           security unlock-keychain -p "$lock" "$keychain"
-          security import "$RUNNER_TEMP/heft.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security import "$keys/certificate.p12" -k "$keychain" \
+            -P "$(cat "$keys/certificate-password")" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" login.keychain
           sha=$(security find-certificate -c heft -Z "$keychain" | sed -n 's/^SHA-1 hash: //p')
           echo "SIGN_AS=$sha" >>"$GITHUB_ENV"
       - name: Build
         run: macos/build.sh --release
-      - name: It opens a scan and stays up
-        run: |
-          cargo run --release -p heft-fixture -- -o "$RUNNER_TEMP/home.json"
-          macos/build/heft.app/Contents/MacOS/heft "$RUNNER_TEMP/home.json" &
-          sleep 15
-          screencapture -x "$RUNNER_TEMP/heft.png" || true
-          kill $!
       - uses: actions/upload-artifact@v4
         with:
           name: heft-macos
           path: macos/build/*.dmg*
           if-no-files-found: error
+      - name: An older copy updates itself
+        run: macos/test-update.sh "$RUNNER_TEMP/keys/update-key"
+      - name: Try the app
+        run: macos/test-app.sh "$RUNNER_TEMP/screenshots"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: screenshot
-          path: ${{ runner.temp }}/heft.png
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
 
   release:
     needs: [test, app]

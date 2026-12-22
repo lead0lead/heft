@@ -12,6 +12,9 @@ that's for the Mac is in this folder, and none of it is built on Linux.
   its commands.
 - `build.sh` makes the app, `make-keys.sh` the keys for releases, and
   `appcast.py` the feed it checks for updates.
+- `test-update.sh` and `test-app.sh` run what `build.sh --release` made:
+  an update from an older version, and the app itself, by its keys. They
+  take over the screen, so they're meant for CI.
 
 ## Build
 
