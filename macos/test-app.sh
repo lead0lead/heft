@@ -19,10 +19,18 @@ start() { open -n "$app" --args "$@"; sleep 6; }
 (cd .. && cargo run --release -p heft-fixture -- -o "$work/home.json")
 
 defaults delete $id 2>/dev/null || true
-start
-shot 1-welcome
-keys 'key code 53'
-quit
+if [ -n "${CI:-}" ]; then
+    # Apps on the runners can read everything; heft takes this file as the
+    # sign of it.
+    access="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+    chmod 000 "$access" || echo "no way to take access away here"
+    start
+    shot 1-welcome
+    keys 'key code 53'
+    shot 1-without-access
+    quit
+    chmod 644 "$access" || true
+fi
 
 defaults write $id welcomed -bool true
 defaults write $id appearance dark
@@ -35,12 +43,21 @@ shot 4-disks
 quit
 
 defaults write $id appearance light
+defaults write $id hintSeen -bool true
+start "$work/home.json"
+shot 2-light
+keys 'key code 125'
+keys 'key code 125'
+shot 3-light-down
+quit
 start /Applications
 keys 'keystroke "g" using {command down, shift down}'
 keys 'keystroke "/Appl"'
 keys 'key code 48'
 shot 5-go-to-folder
-keys 'key code 53'
+keys 'key code 36'
+sleep 3
+shot 5-gone
 quit
 
 mkdir "$work/things"
