@@ -235,6 +235,12 @@ impl Scanner {
                 continue;
             };
             if meta.is_dir() {
+                // The data volume is already in /Users, /Applications and
+                // the rest, as firmlinks, and shows up once more here.
+                #[cfg(target_os = "macos")]
+                if entry.path() == Path::new("/System/Volumes/Data") {
+                    continue;
+                }
                 if self.options.one_file_system && meta.dev() != self.root_dev {
                     let mut mount = Node::new(entry.file_name(), Kind::Dir, &meta);
                     mount.disk = 0;
