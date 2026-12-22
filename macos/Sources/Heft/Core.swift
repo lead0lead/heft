@@ -12,7 +12,7 @@ final class Core {
     init() {
         let relay = Relay()
         raw = heft_new({ context in
-            let relay = Unmanaged<Relay>.fromOpaque(context!).takeUnretainedValue()
+            let relay = Unmanaged<Relay>.fromOpaque(context).takeUnretainedValue()
             DispatchQueue.main.async { relay.core?.onNews() }
         }, Unmanaged.passRetained(relay).toOpaque())
         relay.core = self

@@ -82,7 +82,7 @@ struct Palette: Equatable {
     /// takes them; the window stays the system's.
     init?(base16 text: String) {
         var base = [UInt32?](repeating: nil, count: 16)
-        let pattern = /base0([0-9A-Fa-f])["']?\s*:\s*["']?#?([0-9A-Fa-f]{6})/
+        let pattern = #/base0([0-9A-Fa-f])["']?\s*:\s*["']?#?([0-9A-Fa-f]{6})/#
         for match in text.matches(of: pattern) {
             let slot = Int(match.1, radix: 16)!
             base[slot] = base[slot] ?? UInt32(match.2, radix: 16)
