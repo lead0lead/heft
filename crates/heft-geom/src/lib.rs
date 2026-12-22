@@ -4,6 +4,8 @@
 
 pub mod category;
 pub mod hyper;
+#[cfg(target_os = "macos")]
+mod mac;
 pub mod map;
 
 pub use category::{Breakdown, Category};

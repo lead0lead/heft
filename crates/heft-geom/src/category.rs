@@ -61,6 +61,10 @@ impl Category {
     /// Lowercased on the stack: this runs once per file, over a million
     /// times for a big home folder. No known extension is longer than 8.
     fn of_extension_any_case(ext: &str) -> Category {
+        #[cfg(target_os = "macos")]
+        if let Some(category) = crate::mac::of_extension(ext) {
+            return category;
+        }
         let mut buf = [0u8; 8];
         let Some(lower) = buf.get_mut(..ext.len()) else {
             return Category::Other;
@@ -122,6 +126,10 @@ impl CategoryContext {
     pub fn inside(self, name: &str, kind: Kind) -> CategoryContext {
         if self != CategoryContext::Plain || kind != Kind::Dir {
             return self;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(context) = crate::mac::context(name) {
+            return context;
         }
         if name == "Trash" {
             CategoryContext::Trash
