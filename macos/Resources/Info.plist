@@ -67,6 +67,8 @@
 	<string>NSApplication</string>
 	<key>NSRemovableVolumesUsageDescription</key>
 	<string>heft measures how much space is used on this disk.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
 	<key>SUFeedURL</key>
 	<string>https://github.com/lead0lead/heft/releases/latest/download/appcast.xml</string>
 </dict>

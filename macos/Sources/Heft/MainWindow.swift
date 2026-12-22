@@ -346,7 +346,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, MapViewDelegate {
         var items: [NSPathControlItem] = []
         let first = NSPathControlItem()
         first.title = "This Mac"
-        first.image = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: nil)
+        let computer = NSImage(named: NSImage.computerName)
+        computer?.size = NSSize(width: 16, height: 16)
+        first.image = computer
         items.append(first)
         for node in trail {
             guard let item = core.item(node) else { continue }

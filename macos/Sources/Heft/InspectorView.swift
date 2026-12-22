@@ -81,6 +81,14 @@ struct InspectorView: View {
     }
 }
 
+extension View {
+    /// Menus size themselves to their label from macOS 26 on.
+    @ViewBuilder
+    fileprivate func fillingWidth() -> some View {
+        if #available(macOS 26, *) { buttonSizing(.flexible) } else { self }
+    }
+}
+
 private struct Swatch: View {
     var color: Color
 
@@ -186,6 +194,7 @@ private struct Actions: View {
                     Text("More").frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
+                .fillingWidth()
             }
         }
     }

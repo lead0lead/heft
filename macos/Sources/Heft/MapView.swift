@@ -171,6 +171,7 @@ final class MapView: NSView {
     }
 
     private func write(_ frame: HeftFrame) {
+        crosshair.isCovered = false
         for label in UnsafeBufferPointer(start: frame.labels, count: frame.label_count) {
             let style = TextAtlas.Style(size: Int(label.size))
             guard let name = atlas.fit(String(label.name), style, room: CGFloat(label.room)) else { continue }
@@ -261,6 +262,10 @@ final class MapView: NSView {
             // Crisp once it rests.
             let scale = metal.contentsScale
             (x, y) = ((x * scale).rounded() / scale, (y * scale).rounded() / scale)
+        }
+        let mark = CGPoint(x: CGFloat(screen.cx), y: CGFloat(screen.cy))
+        if CGRect(x: x, y: y, width: w, height: h).insetBy(dx: -8, dy: -5).contains(mark) {
+            crosshair.isCovered = true
         }
         glyphs.append(
             Renderer.Glyphs(
@@ -517,6 +522,9 @@ private final class Crosshair {
         }
     }
     var center = CGPoint.zero
+    /// There's text in the middle, which marks the spot as well and would
+    /// be hard to read under a cross.
+    var isCovered = false
 
     private let shape: CAShapeLayer = {
         let shape = CAShapeLayer()
@@ -536,5 +544,7 @@ private final class Crosshair {
         shape.contentsScale = scale
         shape.position = center
         CATransaction.commit()
+        let opacity: Float = isCovered ? 0 : 1
+        if shape.opacity != opacity { shape.opacity = opacity }
     }
 }
