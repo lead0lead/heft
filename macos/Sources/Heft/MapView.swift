@@ -176,10 +176,12 @@ final class MapView: NSView {
             guard let name = atlas.fit(String(label.name), style, room: CGFloat(label.room)) else { continue }
             let at = CGPoint(x: CGFloat(label.x), y: CGFloat(label.y))
             let size = CGFloat(label.size)
-            if label.two_lines {
+            let bytes = Format.bytes(label.bytes)
+            let small = TextAtlas.Style(size: style.size - 1)
+            if label.two_lines && atlas.width(bytes, small) <= CGFloat(label.room) {
                 put(name, style, at: CGPoint(x: at.x, y: at.y - size * 0.55), color: label.color)
                 put(
-                    Format.bytes(label.bytes), TextAtlas.Style(size: style.size - 1),
+                    bytes, small,
                     at: CGPoint(x: at.x, y: at.y + size * 0.65), color: label.color.faded(0.8))
             } else {
                 put(name, style, at: at, color: label.color)

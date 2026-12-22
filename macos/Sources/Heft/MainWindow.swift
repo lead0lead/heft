@@ -149,8 +149,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, MapViewDelegate {
         main.minimumThickness = 360
         let inspector = NSSplitViewItem(
             inspectorWithViewController: NSHostingController(rootView: InspectorView(model: model)))
-        inspector.minimumThickness = 260
-        inspector.maximumThickness = 360
+        inspector.minimumThickness = 300
+        inspector.maximumThickness = 400
         inspector.canCollapse = true
         split.addSplitViewItem(main)
         split.addSplitViewItem(inspector)

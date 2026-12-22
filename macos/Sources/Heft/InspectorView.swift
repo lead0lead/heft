@@ -167,18 +167,26 @@ private struct Actions: View {
         return Array(first.filter { actions.contains($0) }.prefix(3))
     }
 
+    private var others: [Model.Action] {
+        actions.filter { !prominent.contains($0) && $0 != .trash }
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             ForEach(prominent, id: \.self) { action in button(action) }
             if actions.contains(.trash) { button(.trash) }
-            Menu {
-                ForEach(actions.filter { !prominent.contains($0) && $0 != .trash }, id: \.self) { action in
-                    Button(action.label, systemImage: action.symbol) { run(action) }
+            if others.count == 1 {
+                button(others[0])
+            } else if !others.isEmpty {
+                Menu {
+                    ForEach(others, id: \.self) { action in
+                        Button(action.label, systemImage: action.symbol) { run(action) }
+                    }
+                } label: {
+                    Text("More").frame(maxWidth: .infinity)
                 }
-            } label: {
-                Text("More").frame(maxWidth: .infinity)
+                .controlSize(.large)
             }
-            .controlSize(.large)
         }
     }
 
