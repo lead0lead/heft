@@ -26,7 +26,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
+  # All in one job: free Macs are scarce, and each job waits for its own.
+  app:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -36,13 +37,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p heft-mac-core -p heft-geom -p heft-scan
       - run: cargo clippy -p heft-mac-core -p heft-geom -p heft-scan --all-targets -- -D warnings
-
-  app:
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       # Pull requests from forks don't get the secrets, and make do with
       # keys that are thrown away.
       - name: Get the keys
@@ -74,10 +68,19 @@ jobs:
           echo "SIGN_AS=$sha" >>"$GITHUB_ENV"
       - name: Build
         run: macos/build.sh --release
+      - name: Write the update feed
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          image=macos/build/heft-$version-macos.dmg
+          signature=$(macos/.build/artifacts/sparkle/Sparkle/bin/sign_update \
+            --ed-key-file "$RUNNER_TEMP/keys/update-key" -p "$image")
+          macos/appcast.py "$version" "$image" "$signature" >macos/build/appcast.xml
       - uses: actions/upload-artifact@v4
         with:
           name: heft-macos
-          path: macos/build/*.dmg*
+          path: |
+            macos/build/*.dmg*
+            macos/build/appcast.xml
           if-no-files-found: error
       - name: An older copy updates itself
         run: macos/test-update.sh "$RUNNER_TEMP/keys/update-key"
@@ -90,33 +93,28 @@ jobs:
           path: ${{ runner.temp }}/screenshots
 
   release:
-    needs: [test, app]
+    needs: app
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: heft-macos
           path: artifact
-      - name: Sign the update and add it to the release
+      - name: Add it to the release
         env:
           GH_TOKEN: ${{ github.token }}
-          UPDATE_KEY: ${{ secrets.MAC_UPDATE_KEY }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          version=${GITHUB_REF_NAME#v}
-          image=artifact/heft-$version-macos.dmg
-          swift package --package-path macos resolve
-          signature=$(macos/.build/artifacts/sparkle/Sparkle/bin/sign_update \
-            --ed-key-file - -p "$image" <<<"$UPDATE_KEY")
-          macos/appcast.py "$version" "$image" "$signature" >appcast.xml
           # release.yml makes the release once the Linux build is done.
           for _ in $(seq 60); do
             gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break
             sleep 30
           done
+          # Fails if the tag isn't the version that was built.
+          image=artifact/heft-${GITHUB_REF_NAME#v}-macos.dmg
           gh release upload --clobber "$GITHUB_REF_NAME" "$image" "$image.sha256"
           # Last: from here on, heft offers the update.
-          gh release upload --clobber "$GITHUB_REF_NAME" appcast.xml
+          gh release upload --clobber "$GITHUB_REF_NAME" artifact/appcast.xml
