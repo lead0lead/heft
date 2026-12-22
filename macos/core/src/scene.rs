@@ -225,25 +225,31 @@ fn label(
         screen.cx + z.x as f32 * screen.r,
         screen.cy + z.y as f32 * screen.r,
     ];
-    let two_lines = deep > 2.8 * size;
-    let room = level_room(e, i == 0, camera, screen, pos, size * 0.5);
+    let around = |half_height| level_room(e, i == 0, camera, screen, pos, half_height);
+    let (left, right) = around(size * 0.5);
+    // Names slide along to where they fit, but no further. This is about
+    // half of what a name takes up; the app measures it exactly.
+    let wanted = e.name.chars().count() as f32 * size * 0.3 + 4.0;
+    let half = wanted.min((left + right) / 2.0);
+    let shift = (half - left).max(0.0) - (half - right).max(0.0);
+    let room = 2.0 * (left + shift).min(right - shift);
     if room < 24.0 {
         return None;
     }
-    let two_lines = two_lines
-        && level_room(e, i == 0, camera, screen, pos, size * 1.15) >= 0.75 * room.min(60.0);
+    let (left, right) = around(size * 1.15);
+    let below = 2.0 * (left + shift).min(right - shift);
     Some(Label {
         node: i,
-        pos,
+        pos: [pos[0] + shift, pos[1]],
         size,
         color,
         room,
-        two_lines,
+        two_lines: deep > 2.8 * size && below >= 0.75 * room.min(60.0),
     })
 }
 
-/// How wide a box around a point can get, this far up and down from it,
-/// before a corner leaves the cell.
+/// How far a level strip around a point, this far up and down from it, can
+/// reach to the left and to the right before it leaves the cell.
 fn level_room(
     e: &Entry,
     root: bool,
@@ -251,7 +257,7 @@ fn level_room(
     screen: Screen,
     [x, y]: [f32; 2],
     half_height: f32,
-) -> f32 {
+) -> (f32, f32) {
     const STEP: f32 = 8.0;
     const MOST: f32 = 130.0;
     let inside = |x: f32, y: f32| {
@@ -265,24 +271,30 @@ fn level_room(
         let p = unproject(z, camera);
         p.rho <= e.r1 && (root || p.rho >= e.r0 && (p.theta - e.t0).rem_euclid(TAU) <= e.t1 - e.t0)
     };
-    let fits = |half: f32| {
-        [-half, half]
-            .into_iter()
-            .all(|dx| inside(x + dx, y - half_height) && inside(x + dx, y + half_height))
-    };
-    let mut half = 0.0;
-    while half < MOST && fits(half + STEP) {
-        half += STEP;
-    }
-    // Down to a pixel, or names would jump between lengths as the map moves.
-    let mut step = STEP / 2.0;
-    while step >= 0.5 {
-        if fits(half + step) {
-            half += step;
+    let reach = |side: f32| {
+        let fits = |d: f32| {
+            let x = x + side * d;
+            inside(x, y - half_height) && inside(x, y + half_height)
+        };
+        if !fits(0.0) {
+            return 0.0;
         }
-        step /= 2.0;
-    }
-    2.0 * (half - 3.0).max(0.0)
+        let mut d = 0.0;
+        while d < MOST && fits(d + STEP) {
+            d += STEP;
+        }
+        // Down to a pixel, or names would jump between lengths as the map
+        // moves.
+        let mut step = STEP / 2.0;
+        while step >= 0.5 {
+            if fits(d + step) {
+                d += step;
+            }
+            step /= 2.0;
+        }
+        (d - 3.0).max(0.0)
+    };
+    (reach(-1.0), reach(1.0))
 }
 
 fn label_point(e: &Entry, root: bool, camera: Polar) -> Polar {

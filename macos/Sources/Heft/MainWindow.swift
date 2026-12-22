@@ -816,7 +816,10 @@ extension MainWindow: NSToolbarDelegate {
                 button(history.back, "Back", "chevron.left", "Back", #selector(goBack)),
                 button(history.forward, "Forward", "chevron.right", "Forward", #selector(goForward)),
             ]
-            for item in group.subitems { item.autovalidates = false }
+            for item in group.subitems {
+                item.autovalidates = false
+                item.isEnabled = false
+            }
             group.label = "Back/Forward"
             group.isNavigational = true
             return group
