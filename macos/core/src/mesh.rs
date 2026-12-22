@@ -33,23 +33,8 @@ impl Color {
         Color((self.0 & 0x00ff_ffff) | (a << 24))
     }
 
-    /// Relative luminance, 0 to 1, as WCAG defines it.
-    fn luminance(self) -> f32 {
-        let linear = |i| {
-            let c = self.channel(i) / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(0) + 0.7152 * linear(1) + 0.0722 * linear(2)
-    }
-
-    /// 1 to 21.
-    pub fn contrast(self, other: Color) -> f32 {
-        let (a, b) = (self.luminance() + 0.05, other.luminance() + 0.05);
-        a.max(b) / a.min(b)
+    pub fn rgb(self) -> [u8; 3] {
+        [0, 8, 16].map(|shift| (self.0 >> shift) as u8)
     }
 }
 

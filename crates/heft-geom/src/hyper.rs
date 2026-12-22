@@ -223,6 +223,15 @@ pub fn scale_at(z: Disk) -> f64 {
     (1.0 - z.norm2()) / 2.0
 }
 
+/// The center and radius on the disk, in the ordinary sense, of the circle
+/// of hyperbolic radius r around z. The center sits off z, away from the
+/// rim.
+pub fn circle_as_drawn(z: Disk, r: f64) -> (Disk, f64) {
+    let k = (r / 2.0).tanh();
+    let d = 1.0 - k * k * z.norm2();
+    (z.scale((1.0 - k * k) / d), k * (1.0 - z.norm2()) / d)
+}
+
 /// Projection for one camera, with everything about the camera computed
 /// once. Cell edges are arcs (fixed ρ) or radial lines (fixed θ).
 #[derive(Clone, Copy, Debug)]
@@ -624,6 +633,24 @@ mod tests {
                 .map(|j| dist(TAU * (k as f64 + j as f64 / 1000.0) / n as f64))
                 .fold(f64::INFINITY, f64::min);
             assert!(best < TOLERANCE as f64 * 1.5, "{best}");
+        }
+    }
+
+    #[test]
+    fn circles_are_drawn_around_their_drawn_center() {
+        for z in [
+            Disk::new(0.0, 0.0),
+            Disk::new(0.6, 0.0),
+            Disk::new(-0.4, 0.7),
+        ] {
+            let (middle, radius) = circle_as_drawn(z, 0.9);
+            let k = (0.9f64 / 2.0).tanh();
+            for s in 0..12 {
+                let a = TAU * s as f64 / 12.0;
+                let p = translate(Disk::new(k * a.cos(), k * a.sin()), z);
+                let away = (p.x - middle.x).hypot(p.y - middle.y);
+                assert!((away - radius).abs() < 1e-9);
+            }
         }
     }
 }

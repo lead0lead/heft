@@ -1,13 +1,13 @@
 //! What of the map is visible from the camera: each cell near enough to
 //! see, as triangles with its color, the gap lines between cells, and the
 //! labels that fit. Whole subtrees are skipped once they're too far away,
-//! too thin, or out of angle. The rules are those of heft on Linux, but for
-//! the labels: here they stay inside their cells.
+//! too thin, or out of angle. The rules are those of heft on Linux.
 
 use std::f64::consts::TAU;
 
-use heft_geom::hyper::{Camera, scale_at, unproject, visible_spread, wedge_distance};
-use heft_geom::{Disk, Entry, Map, ORIGIN, Polar};
+use heft_geom::hyper::{Camera, visible_spread, wedge_distance};
+use heft_geom::label::wants_dark_text;
+use heft_geom::{Entry, Label, Map, Polar};
 use heft_scan::Kind;
 
 use crate::mesh::{Color, Grid, Lens, Mesh, Screen};
@@ -34,7 +34,11 @@ pub struct Palette {
 
 impl Palette {
     fn text_on(&self, fill: Color) -> Color {
-        if fill.contrast(self.text_on_light) > fill.contrast(self.text_on_dark) {
+        if wants_dark_text(
+            fill.rgb(),
+            self.text_on_light.rgb(),
+            self.text_on_dark.rgb(),
+        ) {
             self.text_on_light
         } else {
             self.text_on_dark
@@ -61,14 +65,12 @@ impl Palette {
     }
 }
 
-pub struct Label {
+pub struct Text {
     pub node: usize,
     pub pos: [f32; 2],
     pub size: f32,
     pub color: Color,
-    /// Room along the text, which is level however its cell lies.
     pub room: f32,
-    /// Room for the size below the name.
     pub two_lines: bool,
 }
 
@@ -83,7 +85,7 @@ pub fn draw(
     palette: &Palette,
     alpha: f32,
     mesh: &mut Mesh,
-    labels: &mut Vec<Label>,
+    labels: &mut Vec<Text>,
 ) {
     let r = (screen.r * screen.scale) as f64;
     // Beyond this distance a cell is under MIN_CELL: the disk's scale falls
@@ -124,7 +126,15 @@ pub fn draw(
                     }
                 }
                 let text = palette.text_on(color).fade(alpha);
-                labels.extend(label(map, i, camera, &flat, screen, text, (w, h)));
+                let label = Label::new(map, i, &flat, screen.r).filter(|_| w >= 30.0 && h >= 12.0);
+                labels.extend(label.map(|l| Text {
+                    node: i,
+                    pos: [screen.cx + l.at[0], screen.cy + l.at[1]],
+                    size: l.size,
+                    color: text,
+                    room: l.room,
+                    two_lines: l.two_lines,
+                }));
             }
         }
         // All children start at r1; if that's out of reach, so are they.
@@ -189,133 +199,6 @@ pub fn outline(
     }
 }
 
-/// Where a cell's label goes and whether there's room: at the point of the
-/// cell nearest the camera, kept a little inside its edges, so a ring
-/// wrapped around the view gets its name where you're looking.
-fn label(
-    map: &Map,
-    i: usize,
-    camera: Polar,
-    flat: &Camera,
-    screen: Screen,
-    color: Color,
-    (w, h): (f32, f32),
-) -> Option<Label> {
-    if w < 30.0 || h < 12.0 {
-        return None;
-    }
-    let e = &map.entries[i];
-    let at = label_point(e, i == 0, camera);
-    let z = flat.project(at.rho, at.theta);
-    let unit = (scale_at(z) * screen.r as f64) as f32;
-    let (across, deep) = if i == 0 {
-        (2.0 * e.r1 as f32 * unit, 2.0 * e.r1 as f32 * unit)
-    } else {
-        (
-            ((e.t1 - e.t0) * at.rho.sinh()) as f32 * unit,
-            (e.r1 - e.r0).min(1.4) as f32 * unit,
-        )
-    };
-    // Bigger text nearer the middle.
-    let size = (11.0 + 5.0 * (1.0 - z.norm2() as f32).min(1.0)).round();
-    if deep < size * 1.3 || across < 30.0 {
-        return None;
-    }
-    let pos = [
-        screen.cx + z.x as f32 * screen.r,
-        screen.cy + z.y as f32 * screen.r,
-    ];
-    let around = |half_height| level_room(e, i == 0, camera, screen, pos, half_height);
-    let (left, right) = around(size * 0.5);
-    // Names slide along to where they fit, but no further. This is about
-    // half of what a name takes up; the app measures it exactly.
-    let wanted = e.name.chars().count() as f32 * size * 0.3 + 4.0;
-    let half = wanted.min((left + right) / 2.0);
-    let shift = (half - left).max(0.0) - (half - right).max(0.0);
-    let room = 2.0 * (left + shift).min(right - shift);
-    if room < 24.0 {
-        return None;
-    }
-    let (left, right) = around(size * 1.15);
-    let below = 2.0 * (left + shift).min(right - shift);
-    Some(Label {
-        node: i,
-        pos: [pos[0] + shift, pos[1]],
-        size,
-        color,
-        room,
-        two_lines: deep > 2.8 * size && below >= 0.75 * room.min(60.0),
-    })
-}
-
-/// How far a level strip around a point, this far up and down from it, can
-/// reach to the left and to the right before it leaves the cell.
-fn level_room(
-    e: &Entry,
-    root: bool,
-    camera: Polar,
-    screen: Screen,
-    [x, y]: [f32; 2],
-    half_height: f32,
-) -> (f32, f32) {
-    const STEP: f32 = 8.0;
-    const MOST: f32 = 130.0;
-    let inside = |x: f32, y: f32| {
-        let z = Disk::new(
-            ((x - screen.cx) / screen.r) as f64,
-            ((y - screen.cy) / screen.r) as f64,
-        );
-        if z.norm2() >= 1.0 {
-            return false;
-        }
-        let p = unproject(z, camera);
-        p.rho <= e.r1 && (root || p.rho >= e.r0 && (p.theta - e.t0).rem_euclid(TAU) <= e.t1 - e.t0)
-    };
-    let reach = |side: f32| {
-        let fits = |d: f32| {
-            let x = x + side * d;
-            inside(x, y - half_height) && inside(x, y + half_height)
-        };
-        if !fits(0.0) {
-            return 0.0;
-        }
-        let mut d = 0.0;
-        while d < MOST && fits(d + STEP) {
-            d += STEP;
-        }
-        // Down to a pixel, or names would jump between lengths as the map
-        // moves.
-        let mut step = STEP / 2.0;
-        while step >= 0.5 {
-            if fits(d + step) {
-                d += step;
-            }
-            step /= 2.0;
-        }
-        (d - 3.0).max(0.0)
-    };
-    (reach(-1.0), reach(1.0))
-}
-
-fn label_point(e: &Entry, root: bool, camera: Polar) -> Polar {
-    if root {
-        return ORIGIN;
-    }
-    let width = e.t1 - e.t0;
-    let margin = (width / 2.0).min(0.15 * width + 0.6 / (e.r1 - 0.4).max(0.1).sinh());
-    let into = (camera.theta - e.t0).rem_euclid(TAU);
-    let theta = if into <= width {
-        e.t0 + into.clamp(margin, (width - margin).max(margin))
-    } else if into - width < TAU - into {
-        e.t1 - margin
-    } else {
-        e.t0 + margin
-    };
-    let depth = e.r1 - e.r0;
-    let rho = camera.rho.clamp(e.r0 + 0.35 * depth, e.r1 - 0.35 * depth);
-    Polar { rho, theta }
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -355,38 +238,6 @@ pub mod tests {
                 assert!((v.x - SCREEN.cx).hypot(v.y - SCREEN.cy) <= SCREEN.r + 0.01);
             }
             assert!(labels.iter().any(|l| l.node == i), "no label on {i}");
-        }
-    }
-
-    #[test]
-    fn labels_stay_in_their_cells() {
-        let map = Map::from_scan(heft_fixture::home(1, 1.0), Settings::default());
-        let mut seen = 0;
-        for i in [0, 1, 3, 5, 40, 200, 900] {
-            let (mut mesh, mut labels) = (Mesh::default(), Vec::new());
-            let camera = map.anchor(i);
-            draw(&map, camera, SCREEN, &PALETTE, 1.0, &mut mesh, &mut labels);
-            for l in &labels {
-                for (sx, sy) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
-                    let x = l.pos[0] + sx * l.room - SCREEN.cx;
-                    let y = l.pos[1] + sy * l.size - SCREEN.cy;
-                    let z = Disk::new((x / SCREEN.r) as f64, (y / SCREEN.r) as f64);
-                    assert_eq!(map.locate(unproject(z, camera)), l.node);
-                    seen += 1;
-                }
-            }
-        }
-        assert!(seen > 200, "{seen}");
-    }
-
-    #[test]
-    fn text_is_readable_on_any_fill() {
-        for v in 0..=255u32 {
-            for fill in [v | v << 8 | v << 16, v, v << 8, v << 16] {
-                let fill = Color(0xff00_0000 | fill);
-                let text = PALETTE.text_on(fill);
-                assert!(text.contrast(fill) >= 4.0, "{fill:?}");
-            }
         }
     }
 }

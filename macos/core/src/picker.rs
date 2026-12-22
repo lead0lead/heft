@@ -8,7 +8,7 @@ use std::f64::consts::{PI, TAU};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use heft_geom::hyper::{Disk, distance, project, scale_at, translate, unproject};
+use heft_geom::hyper::{Disk, circle_as_drawn, distance, project, scale_at, translate, unproject};
 use heft_geom::{Category, Map, ORIGIN, Polar, Settings};
 
 use crate::mesh::{Color, Mesh, Screen};
@@ -127,7 +127,7 @@ pub fn draw(
         let disc = circle(z, inner, 0.0, TAU, on_screen);
         // A circle's hyperbolic center sits off its drawn center, toward
         // the rim; the text goes in the middle of the circle as drawn.
-        let (middle, radius) = as_drawn(z, inner);
+        let (middle, radius) = circle_as_drawn(z, inner);
         let pos = on_screen(middle);
         mesh.band(&vec![pos; disc.len()], &disc, palette.root.fade(alpha));
         captions.push(Caption {
@@ -173,14 +173,6 @@ fn circle(
             on_screen(translate(Disk::new(k * a.cos(), k * a.sin()), z))
         })
         .collect()
-}
-
-/// The center and radius on the disk, in the ordinary sense, of the circle
-/// of hyperbolic radius r around z.
-fn as_drawn(z: Disk, r: f64) -> (Disk, f64) {
-    let k = (r / 2.0).tanh();
-    let d = 1.0 - k * k * z.norm2();
-    (z.scale((1.0 - k * k) / d), k * (1.0 - z.norm2()) / d)
 }
 
 /// The ring's segments as fractions of the disk: the space used outside
@@ -231,20 +223,6 @@ pub fn centered(places: &[Place], camera: Polar) -> Option<usize> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn captions_are_in_the_middle_of_their_discs() {
-        for z in [
-            Disk::new(0.0, 0.0),
-            Disk::new(0.6, 0.0),
-            Disk::new(-0.4, 0.7),
-        ] {
-            let (middle, radius) = as_drawn(z, 0.9);
-            for [x, y] in circle(z, 0.9, 0.0, TAU, |p| [p.x as f32, p.y as f32]) {
-                let away = (x as f64 - middle.x).hypot(y as f64 - middle.y);
-                assert!((away - radius).abs() < 1e-6);
-            }
-        }
-    }
     use crate::scene::tests::PALETTE;
 
     #[test]

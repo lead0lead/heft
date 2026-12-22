@@ -17,7 +17,7 @@ use heft_scan::{Kind, Node, Options};
 use crate::bundles;
 use crate::mesh::{Mesh, Screen};
 use crate::picker::{self, Caption, Place, State};
-use crate::scene::{self, Label, Palette};
+use crate::scene::{self, Palette, Text};
 
 /// Glide timing: a base, plus this much per hyperbolic unit travelled, up to a cap.
 const GLIDE_BASE: f64 = 0.28;
@@ -182,7 +182,7 @@ pub struct Engine {
 #[derive(Default)]
 pub struct Picture {
     pub mesh: Mesh,
-    pub labels: Vec<Label>,
+    pub labels: Vec<Text>,
     pub captions: Vec<Caption>,
     pub hub: ([f32; 2], f32),
     pub map_alpha: f32,
