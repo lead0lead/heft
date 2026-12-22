@@ -6,6 +6,8 @@ All notable changes to heft. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-22
+
 ### Fixed
 
 - Names on the map stay inside their cells, and move along to where they
@@ -17,8 +19,8 @@ All notable changes to heft. The format follows
 
 ### macOS
 
-- heft opens right away on a Mac that has just started, where it could
-  wait minutes for the icons in the path bar.
+- heft no longer keeps you waiting on a Mac that has just started. Its
+  window could take minutes to appear there.
 - Text on the map is light where dark was only just as readable.
 
 ## [0.2.0] — 2026-12-22
