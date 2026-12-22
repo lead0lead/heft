@@ -17,6 +17,8 @@ All notable changes to heft. The format follows
 
 ### macOS
 
+- heft opens right away on a Mac that has just started, where it could
+  wait minutes for the icons in the path bar.
 - Text on the map is light where dark was only just as readable.
 
 ## [0.2.0] — 2026-12-22

@@ -15,6 +15,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, MapViewDelegate {
     private let split = NSSplitViewController()
     private let pathBar = NSPathControl()
     private let pathBox = NSVisualEffectView()
+    private let icons = PathIcons()
     private var pathBarHeight: NSLayoutConstraint!
     private var trail: [UInt32] = []
     private var shown: Shown?
@@ -66,6 +67,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate, MapViewDelegate {
         window.initialFirstResponder = mapView
 
         mapView.delegate = self
+        icons.onArrival = { [weak self] in
+            guard let self else { return }
+            self.updatePathBar(self.core.status)
+            self.updateTitleIcon(self.core.status)
+        }
         core.onNews = { [weak mapView] in mapView?.refresh() }
         model.run = { [weak self] in self?.run($0) }
         model.undo = { [weak self] in self?.undoer.undo() }
@@ -346,9 +352,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, MapViewDelegate {
         var items: [NSPathControlItem] = []
         let first = NSPathControlItem()
         first.title = "This Mac"
-        let computer = NSImage(named: NSImage.computerName)
-        computer?.size = NSSize(width: 16, height: 16)
-        first.image = computer
+        first.image = icons.computer
         items.append(first)
         for node in trail {
             guard let item = core.item(node) else { continue }
@@ -368,17 +372,22 @@ final class MainWindow: NSWindowController, NSWindowDelegate, MapViewDelegate {
         if item.raw.is_root {
             type = item.name == "Home" ? .folder : .volume
         }
-        let icon = NSWorkspace.shared.icon(for: type)
-        icon.size = NSSize(width: 16, height: 16)
-        return icon
+        return icons.kind(type)
+    }
+
+    /// The icon beside the title, which can be dragged and shows the path.
+    private func updateTitleIcon(_ s: HeftStatus) {
+        // macOS draws it right away, however long it has to wait for it.
+        guard icons.arrive else { return }
+        window?.representedURL = s.in_picker || s.saved ? nil : currentURL
+        // The title would otherwise be the file's name.
+        if let name = model.subject?.name { window?.title = name }
     }
 
     func mapDidSettle(_ map: MapView) {
         let s = core.status
         let url = currentURL
-        window?.representedURL = s.in_picker || s.saved ? nil : url
-        // The title would otherwise be the file's name.
-        if let name = model.subject?.name { window?.title = name }
+        updateTitleIcon(s)
         map.setAccessibilityValue(model.subject.map { "\($0.name), \(Format.bytes($0.size)), \($0.note)" })
         NSAccessibility.post(element: map, notification: .valueChanged)
         if s.in_picker || s.saved || !s.has_map || s.scanning {

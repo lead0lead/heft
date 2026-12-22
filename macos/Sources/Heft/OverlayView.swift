@@ -77,7 +77,8 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 72, height: 72)
+            // From the bundle: the app's own icon can keep the window waiting, see PathIcons.
+            Image(nsImage: NSImage(named: "heft") ?? NSImage()).resizable().frame(width: 72, height: 72)
             Text("See What Takes Up Space").font(.title2.bold())
             Text(
                 "To measure everything on this Mac, heft needs Full Disk Access. It reads the names and sizes of files, never sends anything anywhere, and changes nothing unless you ask it to."
