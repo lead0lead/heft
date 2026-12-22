@@ -29,7 +29,7 @@ repository; the native app follows it.
   breadth-first order, so each folder's children are a contiguous run,
   each with its cell in polar coordinates around the root. It also has
   the camera maths: projecting into the Poincaré disk, dragging, gliding,
-  and finding what's visible. Most of heft's tests are here.
+  and finding what's visible, and it decides where names go. Most of heft's tests are here.
 - **heft** is the window. `app.rs` holds the state and the frame loop;
   `scene.rs` works out the visible cells and labels; `gpu.rs` draws them
   with vello; `picker.rs` is the disk picker; `info.rs` the panel;

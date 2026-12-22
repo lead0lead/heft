@@ -6,6 +6,19 @@ All notable changes to heft. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Names on the map stay inside their cells, and move along to where they
+  fit instead of being cut short.
+- Text is light or dark by which reads better on its color.
+- The crosshair fades out where there's text in the middle of the map.
+- In the disk picker, text sits in the middle of its ring, and a ring no
+  longer overflows on btrfs and XFS when files share their space.
+
+### macOS
+
+- Text on the map is light where dark was only just as readable.
+
 ## [0.2.0] — 2026-12-22
 
 The first release for the Mac. Nothing changes on Linux.
