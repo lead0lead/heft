@@ -1,6 +1,7 @@
 # heft
 
-heft shows what takes up space on your disks, as a map.
+heft shows what takes up space on your disks, as a map. It runs on Linux
+and macOS.
 
 ![heft showing a home folder: Pictures, Videos, Downloads and the rest as cells around Home in the middle, colored by kind of file, with the panel on the right listing what Home holds](screenshot.png)
 
@@ -15,6 +16,10 @@ folder to glide there.
 Each cell's angle is its share of the space, and its color is the kind
 of file that fills it: video, images, audio, documents, archives, apps,
 caches, trash or other. Folders take the color of what they mostly hold.
+
+heft for Mac is an app of its own around the same map, and
+[has a page of its own](macos.md). The other pages are about heft on
+Linux:
 
 - [Install](install.md) heft.
 - [Getting around](getting-around.md): moving, gestures and keys.

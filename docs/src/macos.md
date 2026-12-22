@@ -3,6 +3,8 @@
 heft for Mac is an app of its own, with the same map. It needs macOS 14
 or later and runs on Macs with Apple silicon and with Intel.
 
+![heft for Mac showing a made-up home folder: the map on the left, and an inspector on the right with its size and the kinds of files in it](macos.png)
+
 ## Install
 
 1. Download `heft-<version>-macos.dmg` from the
@@ -78,6 +80,18 @@ scheme file for the map, and reloads it when it changes.
 another computer, on Linux too, and **File > Open Folder or Scan…** opens
 one. The file has the names and sizes of everything in the scan, so think
 about who you send it to.
+
+## If something's off
+
+- **There's no Open Anyway button.** Open heft once more, click Done, and
+  look again: the button only shows for a while after macOS stopped it.
+- **Some folders couldn't be read.** Give heft Full Disk Access, as
+  above. If it's on already, turn it off and on again and reopen heft.
+- **The total is less than what the Finder says is used.** Snapshots, the
+  system's own data and other people's home folders count for the disk,
+  but heft can't look into them.
+
+Anything else: [open an issue](https://github.com/lead0lead/heft/issues).
 
 ## Remove heft
 

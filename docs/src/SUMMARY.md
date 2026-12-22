@@ -2,8 +2,13 @@
 
 [Introduction](introduction.md)
 
-- [Install](install.md)
+# macOS
+
 - [heft for Mac](macos.md)
+
+# Linux
+
+- [Install](install.md)
 - [Getting around](getting-around.md)
 - [Disks and paths](disks.md)
 - [Making room](making-room.md)
