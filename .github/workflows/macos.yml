@@ -1,0 +1,113 @@
+name: macOS
+
+# Builds and tests heft for Mac when it or what it shares with the Linux
+# app changes. On a tag vX.Y.Z it adds the disk image and the update feed
+# to the GitHub release that release.yml makes. Run by hand (Actions,
+# macOS, Run workflow) to get the disk image as an artifact.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths: &paths
+      - "macos/**"
+      - "crates/heft-geom/**"
+      - "crates/heft-scan/**"
+      - "Cargo.lock"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p heft-mac-core -p heft-geom -p heft-scan
+      - run: cargo clippy -p heft-mac-core -p heft-geom -p heft-scan --all-targets -- -D warnings
+
+  app:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Not there in pull requests from forks: those are signed ad hoc.
+      - name: Get the certificate
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          [ -n "$CERTIFICATE" ] || exit 0
+          keychain=$RUNNER_TEMP/heft.keychain-db
+          lock=$(uuidgen)
+          base64 -d <<<"$CERTIFICATE" >"$RUNNER_TEMP/heft.p12"
+          security create-keychain -p "$lock" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$lock" "$keychain"
+          security import "$RUNNER_TEMP/heft.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+          sha=$(security find-certificate -c heft -Z "$keychain" | sed -n 's/^SHA-1 hash: //p')
+          echo "SIGN_AS=$sha" >>"$GITHUB_ENV"
+      - name: Build
+        run: macos/build.sh --release
+      - name: It opens a scan and stays up
+        run: |
+          cargo run --release -p heft-fixture -- -o "$RUNNER_TEMP/home.json"
+          macos/build/heft.app/Contents/MacOS/heft "$RUNNER_TEMP/home.json" &
+          sleep 15
+          screencapture -x "$RUNNER_TEMP/heft.png" || true
+          kill $!
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heft-macos
+          path: macos/build/*.dmg*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: ${{ runner.temp }}/heft.png
+
+  release:
+    needs: [test, app]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: heft-macos
+          path: artifact
+      - name: Sign the update and add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_KEY: ${{ secrets.MAC_UPDATE_KEY }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          image=artifact/heft-$version-macos.dmg
+          swift package --package-path macos resolve
+          signature=$(macos/.build/artifacts/sparkle/Sparkle/bin/sign_update \
+            --ed-key-file - -p "$image" <<<"$UPDATE_KEY")
+          macos/appcast.py "$version" "$image" "$signature" >appcast.xml
+          # release.yml makes the release once the Linux build is done.
+          for _ in $(seq 60); do
+            gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          gh release upload "$GITHUB_REF_NAME" "$image" "$image.sha256"
+          # Last: from here on, heft offers the update.
+          gh release upload "$GITHUB_REF_NAME" appcast.xml
