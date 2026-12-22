@@ -1,0 +1,5 @@
+module HeftCore {
+    header "heft_core.h"
+    link "heft_core"
+    export *
+}

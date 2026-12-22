@@ -1,3 +1,5 @@
 /target/
 /scans/
 /docs/book/
+/macos/.build/
+/macos/build/

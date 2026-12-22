@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The heft icon on a Mac app's rounded square. heft.png is rendered
+       from this file: rsvg-convert heft.svg -o heft.png -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDE9E0"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+      <feOffset dy="10"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.3"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" filter="url(#shadow)"/>
+  <g transform="translate(512 512) scale(11.6) translate(-32 -32)">
+  <circle cx="32" cy="32" r="27" fill="#C9C2B5"/>
+  <circle cx="32" cy="32" r="10.5" fill="#FBFAF6"/>
+  <path d="M32.00 12.50A19.50 19.50 0 0 1 51.50 32.00L42.50 32.00A10.50 10.50 0 0 0 32.00 21.50Z" fill="#E8443A"/>
+  <path d="M32.00 6.00A26.00 26.00 0 0 1 50.38 13.62L45.79 18.21A19.50 19.50 0 0 0 32.00 12.50Z" fill="#E8443A"/>
+  <g fill="none" stroke="#1D1C1A" stroke-width="2">
+    <circle cx="32" cy="32" r="27"/>
+    <circle cx="32" cy="32" r="10.5"/>
+    <circle cx="32" cy="32" r="19.5"/>
+    <path d="M32.00 21.50L32.00 12.50M42.50 32.00L51.50 32.00M32.00 42.50L32.00 51.50M21.50 32.00L12.50 32.00M32.00 12.50L32.00 6.00M45.79 18.21L50.38 13.62M51.50 32.00L58.00 32.00M45.79 45.79L50.38 50.38M32.00 51.50L32.00 58.00M18.21 45.79L13.62 50.38M12.50 32.00L6.00 32.00M18.21 18.21L13.62 13.62"/>
+  </g>
+  </g>
+</svg>
