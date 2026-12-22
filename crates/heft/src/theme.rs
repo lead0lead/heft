@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::Color32;
 use heft_geom::Category;
+use heft_geom::label::wants_dark_text;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -112,8 +113,8 @@ impl Theme {
 
     /// Dark or light text, whichever reads better on a fill.
     pub fn text_on(&self, fill: Color32) -> Color32 {
-        let lum = 0.2126 * fill.r() as f32 + 0.7152 * fill.g() as f32 + 0.0722 * fill.b() as f32;
-        if lum > 150.0 {
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+        if wants_dark_text(rgb(fill), rgb(self.text_on_light), rgb(self.text_on_dark)) {
             self.text_on_light
         } else {
             self.text_on_dark

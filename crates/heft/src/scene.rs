@@ -6,8 +6,8 @@
 use std::f64::consts::TAU;
 
 use eframe::egui::Color32;
-use heft_geom::hyper::{Camera, Disk, scale_at, visible_spread, wedge_distance};
-use heft_geom::{Map, Polar};
+use heft_geom::hyper::{Camera, Disk, visible_spread, wedge_distance};
+use heft_geom::{Map, Polar, label};
 use heft_scan::Kind;
 
 use crate::theme::{Theme, mix};
@@ -25,7 +25,7 @@ pub struct Label {
     pub pos: [f32; 2],
     pub size: f32,
     pub color: Color32,
-    /// Room along the text and across it, in screen units.
+    /// How wide the text can be, in points like its size.
     pub room: f32,
     pub two_lines: bool,
 }
@@ -36,6 +36,7 @@ pub struct Screen {
     pub cx: f32,
     pub cy: f32,
     pub r: f32,
+    pub pixels_per_point: f32,
 }
 
 impl Screen {
@@ -185,8 +186,19 @@ fn add_cell(
     if w < 0.8 && h < 0.8 {
         return;
     }
-    if let Some(label) = label(map, i, camera, screen, theme, fill, w, h) {
-        labels.push(label);
+    let ppp = screen.pixels_per_point;
+    if w >= 30.0 * ppp
+        && h >= 12.0 * ppp
+        && let Some(l) = label::Label::new(map, i, &Camera::new(camera), screen.r / ppp)
+    {
+        labels.push(Label {
+            node: i,
+            pos: [screen.cx + l.at[0] * ppp, screen.cy + l.at[1] * ppp],
+            size: l.size,
+            color: theme.text_on(fill),
+            room: l.room,
+            two_lines: l.two_lines,
+        });
     }
     cells.push(Cell {
         node: i,
@@ -210,69 +222,4 @@ fn color(map: &Map, i: usize, theme: &Theme) -> Color32 {
     }
     let mixed = ((1.0 - share) * 4.0).round() / 4.0;
     mix(c, theme.disk, theme.folder_tint + 0.5 * mixed as f32)
-}
-
-/// Where a cell's label goes and whether there's room: at the point of the
-/// cell nearest the camera, kept a little inside its edges, so a ring
-/// wrapped around the view gets its name where you're looking.
-#[allow(clippy::too_many_arguments)]
-fn label(
-    map: &Map,
-    i: usize,
-    camera: Polar,
-    screen: Screen,
-    theme: &Theme,
-    fill: Color32,
-    w: f32,
-    h: f32,
-) -> Option<Label> {
-    if w < 30.0 || h < 12.0 {
-        return None;
-    }
-    let e = &map.entries[i];
-    let at = label_point(map, i, camera);
-    let z = Camera::new(camera).project(at.rho, at.theta);
-    let px = (scale_at(z) * screen.r as f64) as f32;
-    let (across, deep) = if i == 0 {
-        (2.0 * e.r1 as f32 * px, 2.0 * e.r1 as f32 * px)
-    } else {
-        (
-            ((e.t1 - e.t0) * at.rho.sinh()) as f32 * px,
-            (e.r1 - e.r0).min(1.4) as f32 * px,
-        )
-    };
-    // Bigger text nearer the middle, as in the calendar.
-    let near = (1.0 - z.norm2()) as f32;
-    let size = (11.0 + 5.0 * near.min(1.0)).round();
-    if deep < size * 1.3 || across < 30.0 {
-        return None;
-    }
-    Some(Label {
-        node: i,
-        pos: screen.point(z),
-        size,
-        color: theme.text_on(fill),
-        room: across.min(260.0) * 0.85,
-        two_lines: deep > 2.8 * size,
-    })
-}
-
-fn label_point(map: &Map, i: usize, camera: Polar) -> Polar {
-    if i == 0 {
-        return heft_geom::ORIGIN;
-    }
-    let e = &map.entries[i];
-    let width = e.t1 - e.t0;
-    let margin = (width / 2.0).min(0.15 * width + 0.6 / (e.r1 - 0.4).max(0.1).sinh());
-    let into = (camera.theta - e.t0).rem_euclid(TAU);
-    let theta = if into <= width {
-        e.t0 + into.clamp(margin, (width - margin).max(margin))
-    } else if into - width < TAU - into {
-        e.t1 - margin
-    } else {
-        e.t0 + margin
-    };
-    let depth = e.r1 - e.r0;
-    let rho = camera.rho.clamp(e.r0 + 0.35 * depth, e.r1 - 0.35 * depth);
-    Polar { rho, theta }
 }

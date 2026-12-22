@@ -1440,11 +1440,13 @@ impl App {
             cx: center.x,
             cy: center.y,
             r: radius,
+            pixels_per_point: 1.0,
         };
         let pixels = Screen {
             cx: (center.x - rect.min.x) * ppp,
             cy: (center.y - rect.min.y) * ppp,
             r: radius * ppp,
+            pixels_per_point: ppp,
         };
 
         if self.view == View::Map && (self.map().is_none() || !self.warmed_up) {
@@ -1593,35 +1595,40 @@ impl App {
 
         let painter = ui.painter();
         let at = |p: [f32; 2]| rect.min + vec2(p[0], p[1]) / ppp;
+        // Text in the middle of the view marks the spot as well as the
+        // crosshair does, and is hard to read under it.
+        let mut covered = false;
         if let Some(p) = &picture {
-            self.picker_text(ui, p, &at, 1.0 - map_alpha, points.r, now, theme);
+            covered |= self.picker_text(ui, p, &at, 1.0 - map_alpha, points.r, center, now, theme);
         }
         if let Some(map) = &map {
             for label in &labels {
                 let pos = at(label.pos);
                 let size = label.size;
                 let full = self.name_of(label.node);
-                let name = fit(ui, &full, size, label.room / ppp);
-                if name.chars().count() < 3 && name != full {
+                let name = fit(ui, &full, size, label.room);
+                if name.chars().count() < 4 && name != full {
                     continue;
                 }
                 let color = label.color.gamma_multiply(map_alpha);
-                if label.two_lines {
-                    painter.text(
+                let small = FontId::proportional(size - 1.0);
+                let bytes = format_bytes(map.entries[label.node].size);
+                let drawn = if label.two_lines && text_width(ui, &bytes, &small) <= label.room {
+                    let above = painter.text(
                         pos - vec2(0.0, size * 0.55),
                         Align2::CENTER_CENTER,
                         name,
                         FontId::proportional(size),
                         color,
                     );
-                    let bytes = format_bytes(map.entries[label.node].size);
-                    painter.text(
+                    let below = painter.text(
                         pos + vec2(0.0, size * 0.65),
                         Align2::CENTER_CENTER,
                         bytes,
-                        FontId::proportional(size - 1.0),
-                        color.gamma_multiply(0.8),
+                        small,
+                        color.gamma_multiply(0.88),
                     );
+                    above.union(below)
                 } else {
                     painter.text(
                         pos,
@@ -1629,19 +1636,24 @@ impl App {
                         name,
                         FontId::proportional(size),
                         color,
-                    );
-                }
+                    )
+                };
+                covered |= covers(drawn, center);
             }
         }
         // The crosshair marks the point the path describes.
-        let stroke = egui::Stroke::new(1.0, theme.accent);
+        let shown = ui
+            .ctx()
+            .animate_bool_with_time(egui::Id::unique("crosshair"), !covered, 0.15);
+        let stroke = egui::Stroke::new(1.0, theme.accent.gamma_multiply(shown));
         painter.line_segment([center - vec2(6.0, 0.0), center + vec2(6.0, 0.0)], stroke);
         painter.line_segment([center - vec2(0.0, 6.0), center + vec2(0.0, 6.0)], stroke);
     }
 
     /// The picker's spokes and text, over the rings the GPU drew. Each line
     /// of a place's text has fallbacks, longest first; the first that fits
-    /// is used, and text too small to read is left out.
+    /// is used, and text too small to read is left out. Returns whether any
+    /// of it is in the middle of the view.
     #[allow(clippy::too_many_arguments)]
     fn picker_text(
         &self,
@@ -1650,9 +1662,11 @@ impl App {
         at: &dyn Fn([f32; 2]) -> Pos2,
         alpha: f32,
         radius: f32,
+        center: Pos2,
         now: f64,
         theme: &Theme,
-    ) {
+    ) -> bool {
+        let mut covered = false;
         let painter = ui.painter();
         let fade = |c: Color32| c.gamma_multiply(alpha);
         for spoke in &picture.spokes {
@@ -1665,13 +1679,14 @@ impl App {
         let (hub, scale) = picture.hub;
         let size = (scale * radius * 0.07).min(13.0);
         if size >= 8.0 {
-            painter.text(
+            let drawn = painter.text(
                 at(hub),
                 Align2::CENTER_CENTER,
                 "This computer",
                 FontId::proportional(size),
                 fade(theme.text_muted),
             );
+            covered |= covers(drawn, center);
         }
         let ppp = ui.ctx().pixels_per_point();
         for caption in &picture.captions {
@@ -1714,16 +1729,17 @@ impl App {
             let step = size * 1.25;
             let middle = (lines.len() - 1) as f32 / 2.0;
             for (k, (options, font, color)) in lines.into_iter().enumerate() {
-                let measure = |s: &str| {
-                    ui.ctx()
-                        .fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), color).size().x)
-                };
-                if let Some(text) = options.into_iter().find(|t| measure(t) <= width) {
+                if let Some(text) = options
+                    .into_iter()
+                    .find(|t| text_width(ui, t, &font) <= width)
+                {
                     let pos = at(caption.pos) + vec2(0.0, (k as f32 - middle) * step);
-                    painter.text(pos, Align2::CENTER_CENTER, text, font, fade(color));
+                    let drawn = painter.text(pos, Align2::CENTER_CENTER, text, font, fade(color));
+                    covered |= covers(drawn, center);
                 }
             }
         }
+        covered
     }
 
     /// The hover details and the right-click menu, for what's under the pointer.
@@ -2295,15 +2311,23 @@ fn ease_in_out(t: f64) -> f64 {
     }
 }
 
+/// Whether text drawn here is in the way of the crosshair.
+fn covers(text: Rect, crosshair: Pos2) -> bool {
+    text.expand2(vec2(8.0, 5.0)).contains(crosshair)
+}
+
+fn text_width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
+    ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
 /// Shortens text with an ellipsis to fit a width (egui points).
 fn fit(ui: &egui::Ui, text: &str, size: f32, width: f32) -> String {
-    let measure = |s: &str| {
-        ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(s.to_owned(), FontId::proportional(size), Color32::WHITE)
-                .size()
-                .x
-        })
-    };
+    let font = FontId::proportional(size);
+    let measure = |s: &str| text_width(ui, s, &font);
     if measure(text) <= width {
         return text.to_owned();
     }

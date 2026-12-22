@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::Color32;
-use heft_geom::hyper::{Disk, distance, project, scale_at, translate, unproject};
+use heft_geom::hyper::{Disk, circle_as_drawn, distance, project, scale_at, translate, unproject};
 use heft_geom::{Category, Map, ORIGIN, Polar, Settings};
 use heft_scan::Disk as Drive;
 
@@ -205,13 +205,7 @@ pub fn draw(
         }
         let mut disc = Vec::new();
         around(inner, 0.0, TAU, &mut disc);
-        // A circle's hyperbolic center sits off its drawn center, toward
-        // the rim, so the text goes at the middle of the drawn outline.
-        let n = disc.len() as f32;
-        let pos = disc
-            .iter()
-            .fold([0.0, 0.0], |s, q| [s[0] + q[0] / n, s[1] + q[1] / n]);
-        let disc_px = (inner * scale_at(z) * screen.r as f64) as f32;
+        let (middle, radius) = circle_as_drawn(z, inner);
         picture.cells.push(Cell {
             node: i,
             outline: disc,
@@ -230,8 +224,8 @@ pub fn draw(
         }
         picture.captions.push(Caption {
             place: i,
-            pos,
-            disc: disc_px,
+            pos: screen.point(middle),
+            disc: radius as f32 * screen.r,
         });
     }
     picture
@@ -249,12 +243,16 @@ fn ring(p: &Place, theme: &Theme) -> Vec<(f64, Color32)> {
             Some(map) => {
                 let b = map.breakdown(0);
                 let scanned = b.total();
+                // A scan can add up to more than the disk has in use: copies
+                // on btrfs and XFS can share their blocks. The colors then
+                // share the used part.
+                let fit = (used as f64 / scanned.max(1) as f64).min(1.0);
                 if used > scanned {
                     segments.push(((used - scanned) as f64 / total as f64, theme.used));
                 }
                 for c in Category::ALL {
                     if b.get(c) > 0 {
-                        segments.push((b.get(c) as f64 / total as f64, theme.category(c)));
+                        segments.push((b.get(c) as f64 * fit / total as f64, theme.category(c)));
                     }
                 }
             }
